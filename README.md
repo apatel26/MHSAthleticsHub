@@ -1,2 +1,129 @@
-# MHSAthleticsHub
-MHS Athletics Hub - weight room timers, workout schedule/plans, powerlifting events
+# MHS Athletics Hub
+
+Weight room timers, daily workouts and schedules for the MHS athletics department.
+
+- **Coaches** sign in with a username and password. Each team's workout for the day is entered as a list of timer
+  blocks (time, exercise, reps). Everything is encrypted in the database.
+- **The gym TV** is a paired screen (like a kiosk). It shows a huge countdown, the exercise and reps in large type,
+  what is next, and beeps at 10 seconds and on each of the last 5 seconds. When nothing is running it shows the clock,
+  coach-set quotes and today's workouts.
+- **Phones** control the same timer (start, pause, skip, +/-30s). The TV can also be controlled from the TV itself.
+- **Email** (Resend): new people get their login details, and each morning opted-in coaches get that day's workouts.
+
+Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel, Resend.
+
+## How the pieces work
+
+| Piece | Where |
+| --- | --- |
+| Timer engine (pure, fully unit tested) | `lib/timer/engine.ts` |
+| TV and phone live view | `components/useTvFeed.ts`, `components/tv/*`, `app/tv/*` |
+| Field encryption (AES-256-GCM) | `lib/crypto.ts` |
+| Sessions, passwords, rate limits | `lib/session-token.ts`, `lib/password.ts`, `lib/rate-limit.ts` |
+| Secured API wrapper (CSRF, auth, validation) | `lib/http.ts` |
+| Database schema | `supabase/schema.sql` |
+| Daily email | `app/api/cron/digest/route.ts`, `vercel.json` |
+
+**Sync model.** The server stores each TV's timer as an anchor (which block, and when it began on the *server* clock).
+Every screen works out the exact position from that, so phones and the TV never drift. Screens poll every second while a
+workout runs and every 3 seconds when idle (this keeps an always-on TV inside hosting limits).
+
+## Sign-in model
+
+- Everyone signs in with **username + password**. Email is only used for notifications.
+- Every person is a full admin. They can add people, reset passwords and manage everything.
+- New people get a temporary password by email and **must choose their own** at first sign-in.
+- A TV is paired once with a one-time 8-digit PIN (valid 24 hours). After that it stays connected; it never signs out.
+  Anyone at the TV can control that TV's timer (by design); nothing else.
+
+## Environments and databases
+
+| | Production | Preview and local |
+| --- | --- | --- |
+| Chosen by | `VERCEL_ENV === 'production'` | everything else (including `npm run dev`) |
+| Database | `SUPABASE_URL` / `SUPABASE_SECRET_KEY` | `PREVIEW_SUPABASE_URL` / `PREVIEW_SUPABASE_SECRET_KEY` |
+| Git branch | `main` | `preview` |
+
+Local and preview can never reach the production database (the code refuses). The preview database is shared with
+JacketOps, so **every table here is prefixed `ath_`**.
+
+Never push straight to `main`. Push to `preview`, check the preview deployment, then run the
+**Promote Preview to Production** workflow (GitHub → Actions). It fast-forwards `main` to `preview` and fails loudly
+instead of overwriting anything.
+
+## Setup
+
+```bash
+npm install
+cp .env.example .env.local        # then fill it in (see below)
+npm run dev                       # http://localhost:3000
+```
+
+1. Run `supabase/schema.sql` in the Supabase SQL editor of each database (safe to run more than once).
+2. Create the first admin (prints a temporary password once):
+   ```bash
+   npm run create-admin -- --username=admin --name="Your Name" --email=you@example.com
+   # production needs both flags:  --prod --yes-production
+   ```
+3. Sign in, choose your password, then add people under **People**, add a TV under **TVs**, and open
+   `/tv` on the TV and type the PIN.
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | production database (server only) |
+| `PREVIEW_SUPABASE_URL`, `PREVIEW_SUPABASE_SECRET_KEY` | preview / local database |
+| `SESSION_SECRET` | signs sign-in cookies (64 hex chars, different per environment) |
+| `ENCRYPTION_KEY`, `BLIND_INDEX_SECRET` | field encryption (64 hex chars, different per environment) |
+| `RESEND_API_KEY`, `RESEND_FROM` | email |
+| `CRON_SECRET` | authorises the daily email route (Vercel sends it as a Bearer token) |
+| `NEXT_PUBLIC_APP_URL` | public address used in emails (production) |
+
+Generate a secret with `openssl rand -hex 32`.
+
+> **Back up `ENCRYPTION_KEY` and `BLIND_INDEX_SECRET` for production.** If they are lost, the encrypted data
+> cannot be read again. Vercel stores them write-only, so keep a copy in a password manager.
+
+## Testing
+
+```bash
+npm test                 # unit tests: timer engine, encryption, sessions, passwords
+npm run typecheck && npm run lint && npm run build
+RESEND_API_KEY= npm run dev -- -p 3100     # terminal 1 (email off so no real mail is sent)
+npm run test:e2e                           # terminal 2: 144 checks against the preview database, cleans up after itself
+```
+
+The end-to-end test drives the real app (sign-in, forced password change, people, workouts, TV pairing, timer commands,
+concurrency, encryption at rest, rate limits, CSRF) and refuses to run against production.
+
+## Security notes
+
+- Passwords: bcrypt (cost 12), 10+ characters, never stored or logged. Sign-in is rate limited per username and per IP.
+- Sessions: signed, HttpOnly, SameSite=Lax cookies that last 24 hours. Changing or resetting a password signs the
+  person out everywhere. Deactivating someone takes effect immediately.
+- Every `/api` route validates input (unknown fields are rejected), checks the request came from our own site (CSRF),
+  and never returns internal error details.
+- Database: row-level security is on for every table with no policies, and `anon` is revoked. Only the server key works.
+- Content-Security-Policy with a per-request nonce, HSTS, no framing, no sniffing.
+- Encrypted columns (`*_enc`) bind the column name into the ciphertext, so values cannot be swapped between columns.
+  Missing or wrong keys cause an error, never a silent fallback to plaintext.
+
+## Gym TV notes (ChromeOS)
+
+- Open `https://<your-domain>/tv` in Chrome, pair it once, then press **F** for full screen.
+- Browsers keep sound locked until someone presses a key or clicks once after the page loads. For an unattended TV, IT can
+  allow autoplay for the site with the Chrome policy `AutoplayAllowlist`.
+- The screen is kept awake while the page is open (Chrome 84+). If the TV still sleeps, change the device's power settings.
+- The TV keeps counting from its last known state if the network drops, and shows an **Offline** badge.
+
+## Hosting limits to know about
+
+- Vercel **Hobby** includes 1,000,000 function calls a month. One always-on TV uses roughly 400,000; running timers and
+  phones add more. If you add more screens, move to the Pro plan.
+- Supabase **free** projects pause after about a week without activity and have no automatic backups. Use a paid plan
+  for production.
+
+## Not built yet
+
+Powerlifting meets (events, athletes, attempts, scoreboard) are planned as a later module.

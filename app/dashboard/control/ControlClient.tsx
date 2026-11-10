@@ -1,0 +1,203 @@
+'use client';
+import { useState } from 'react';
+import Link from 'next/link';
+import { toast } from 'sonner';
+import { Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, WifiOff } from 'lucide-react';
+import { errorMessage } from '@/components/api';
+import { EmptyState, PageHeader, Spinner } from '@/components/ui';
+import type { TvOption } from '@/components/StartOnTv';
+import { TimerView } from '@/components/tv/TimerView';
+import { useTick, useTvFeed } from '@/components/useTvFeed';
+import { formatTime } from '@/lib/time';
+import { formatTotal, resolve } from '@/lib/timer/engine';
+import type { SessionSummary } from '@/lib/session-summary';
+import type { ClientCommand } from '@/lib/timer/schema';
+
+export function ControlClient({ tvs, initialTvId, sessions }: { tvs: TvOption[]; initialTvId: string | null; sessions: SessionSummary[] }) {
+  const [tvId, setTvId] = useState(initialTvId);
+  const selected = tvs.find(t => t.id === tvId);
+
+  return (
+    <>
+      <PageHeader title="Remote" subtitle="Run the timer on a TV from your phone. The TV and every phone stay in sync." />
+
+      {tvs.length === 0 ? (
+        <EmptyState
+          title="No TV connected yet"
+          body="Add the weight room TV first, then come back here to control it."
+          action={
+            <Link href="/dashboard/tvs" className="btn btn-primary">
+              Add a TV
+            </Link>
+          }
+        />
+      ) : (
+        <>
+          {tvs.length > 1 ? (
+            <div className="mb-5 flex flex-wrap gap-2" role="tablist" aria-label="Choose a TV">
+              {tvs.map(t => (
+                <button
+                  key={t.id}
+                  role="tab"
+                  aria-selected={t.id === tvId}
+                  onClick={() => setTvId(t.id)}
+                  className={`btn btn-sm ${t.id === tvId ? 'btn-primary' : 'btn-ghost'}`}
+                >
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {selected && selected.paired ? (
+            <RemotePanel key={selected.id} tv={selected} sessions={sessions} />
+          ) : selected ? (
+            <EmptyState
+              title={`${selected.name} is not connected`}
+              body="Open the TV page on the screen and type its pairing PIN. You can create a new PIN on the TVs page."
+              action={
+                <Link href="/dashboard/tvs" className="btn btn-primary">
+                  Go to TVs
+                </Link>
+              }
+            />
+          ) : null}
+        </>
+      )}
+    </>
+  );
+}
+
+function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[] }) {
+  const { feed, serverNow, send } = useTvFeed({ kind: 'user', tvId: tv.id });
+  useTick(250);
+  const [busy, setBusy] = useState(false);
+
+  const state = feed.state;
+  const idle = state.status === 'idle';
+  const running = state.status === 'running';
+  const now = serverNow();
+  const done = resolve(state, now)?.done ?? false;
+
+  async function act(cmd: ClientCommand) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await send(cmd);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startSession(id: string) {
+    if (!idle && !done && !window.confirm('Replace the workout that is running?')) return;
+    await act({ type: 'start', sessionId: id });
+  }
+
+  if (feed.status === 'loading') {
+    return (
+      <div className="card flex items-center justify-center gap-3 p-10 text-ink-2">
+        <Spinner /> Connecting to {tv.name}…
+      </div>
+    );
+  }
+  if (feed.status === 'missing') {
+    return <EmptyState title="This TV was removed" body="Pick another TV, or add it again on the TVs page." />;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">{feed.tvName ?? tv.name}</span>
+        {feed.tvOnline ? <span className="chip chip-success">Online</span> : <span className="chip chip-danger">TV offline</span>}
+        {feed.offline ? (
+          <span className="chip chip-danger">
+            <WifiOff size={12} /> No connection to the server
+          </span>
+        ) : null}
+      </div>
+
+      {idle ? (
+        <div className="card px-6 py-10 text-center">
+          <div className="text-lg font-bold">Nothing running</div>
+          <p className="mt-1 text-sm text-ink-2">Start one of today&apos;s workouts below and it will appear on the TV.</p>
+        </div>
+      ) : (
+        <TimerView state={state} now={now} compact />
+      )}
+
+      {!idle ? (
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+          <button className="btn btn-ghost btn-lg col-span-3 sm:col-span-2" onClick={() => act({ type: 'restart' })} disabled={busy}>
+            <RotateCcw size={18} /> Restart
+          </button>
+          <button className="btn btn-ghost btn-lg" onClick={() => act({ type: 'prev' })} disabled={busy} aria-label="Previous block">
+            <SkipBack size={20} />
+          </button>
+          {done ? (
+            <span className="hidden sm:block" />
+          ) : (
+            <button className="btn btn-primary btn-lg" onClick={() => act({ type: running ? 'pause' : 'resume' })} disabled={busy} aria-label={running ? 'Pause' : 'Resume'}>
+              {running ? <Pause size={22} /> : <Play size={22} />}
+            </button>
+          )}
+          <button className="btn btn-ghost btn-lg" onClick={() => act({ type: 'next' })} disabled={busy || done} aria-label="Next block">
+            <SkipForward size={20} />
+          </button>
+          <button className="btn btn-ghost btn-lg" onClick={() => act({ type: 'add', seconds: -30 })} disabled={busy || done} aria-label="Take off 30 seconds">
+            <Minus size={16} /> 30s
+          </button>
+          <button className="btn btn-ghost btn-lg" onClick={() => act({ type: 'add', seconds: 30 })} disabled={busy || done} aria-label="Add 30 seconds">
+            <Plus size={16} /> 30s
+          </button>
+          <button
+            className="btn btn-danger btn-lg col-span-3 sm:col-span-2"
+            onClick={() => {
+              if (done || window.confirm('Stop the timer and clear the TV?')) void act({ type: 'stop' });
+            }}
+            disabled={busy}
+          >
+            <Square size={18} /> {done ? 'Close' : 'Stop'}
+          </button>
+        </div>
+      ) : null}
+
+      <section>
+        <h2 className="mb-3 text-sm font-bold uppercase tracking-widest text-ink-3">Today&apos;s workouts</h2>
+        {sessions.length === 0 ? (
+          <EmptyState
+            title="Nothing scheduled today"
+            action={
+              <Link href="/dashboard/schedule" className="btn btn-primary">
+                Plan a workout
+              </Link>
+            }
+          />
+        ) : (
+          <ul className="grid gap-3">
+            {sessions.map(s => (
+              <li key={s.id} className="card flex flex-wrap items-center justify-between gap-3 p-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-accent">
+                    {s.startTime ? formatTime(s.startTime) : 'Today'}
+                    {s.totalSeconds ? ` · ${formatTotal(s.totalSeconds)}${s.hasUntimed ? '+' : ''}` : ''}
+                  </div>
+                  <div className="truncate text-lg font-extrabold">{s.team}</div>
+                  <div className="truncate text-sm text-ink-2">{s.title}</div>
+                </div>
+                <button className="btn btn-primary" onClick={() => startSession(s.id)} disabled={busy}>
+                  <Play size={16} /> Start
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-3 text-xs text-ink-3">
+          Need another day? Use <Link className="text-accent underline" href="/dashboard/schedule">Schedule</Link> and tap <em>Start on TV</em>.
+        </p>
+      </section>
+    </div>
+  );
+}

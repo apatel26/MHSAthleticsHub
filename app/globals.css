@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ───────────────────────── Themes (all colours come from these variables) ───────────────────────── */
+:root,
+[data-theme='jacket-gold'] {
+  --bg: #0a0a0b;
+  --bg-2: #111113;
+  --bg-3: #1a1a1d;
+  --border: #232327;
+  --border-2: #34343b;
+  --text: #f6f4ec;
+  --text-2: #b8b08f;
+  --text-3: #7d7659;
+  --accent: #c5b358;
+  --accent-2: #dccb6e;
+  --accent-sub: rgba(197, 179, 88, 0.13);
+  --accent-btn: #0a0a0b;
+  --danger: #f0525a;
+  --danger-sub: rgba(240, 82, 90, 0.14);
+  --success: #3ccf7a;
+  --success-sub: rgba(60, 207, 122, 0.14);
+  --warning: #f5a524;
+  color-scheme: dark;
+}
+[data-theme='yellow-jacket'] {
+  --bg: #0b0a05; --bg-2: #14120a; --bg-3: #1f1c0e; --border: #2a2612; --border-2: #3d3718;
+  --text: #fff9e0; --text-2: #cdbf7a; --text-3: #8a7f45;
+  --accent: #ffd21f; --accent-2: #ffe066; --accent-sub: rgba(255, 210, 31, 0.14); --accent-btn: #0b0a05;
+}
+[data-theme='midnight'] {
+  --bg: #070a14; --bg-2: #0d1220; --bg-3: #151c31; --border: #1c2540; --border-2: #2a3659;
+  --text: #eef2ff; --text-2: #9aa8d0; --text-3: #667399;
+  --accent: #4f8cff; --accent-2: #7aa8ff; --accent-sub: rgba(79, 140, 255, 0.14); --accent-btn: #06101f;
+}
+[data-theme='forest'] {
+  --bg: #080c08; --bg-2: #0f150f; --bg-3: #172117; --border: #1f2c1f; --border-2: #2f422f;
+  --text: #eef6ec; --text-2: #9db99a; --text-3: #647a62;
+  --accent: #7bd34f; --accent-2: #9be373; --accent-sub: rgba(123, 211, 79, 0.14); --accent-btn: #08120a;
+}
+[data-theme='crimson'] {
+  --bg: #0d0809; --bg-2: #160e10; --bg-3: #221518; --border: #2c1b1f; --border-2: #432a30;
+  --text: #fbeff0; --text-2: #c7a1a5; --text-3: #85666a;
+  --accent: #f0545e; --accent-2: #f7808a; --accent-sub: rgba(240, 84, 94, 0.14); --accent-btn: #120708;
+}
+[data-theme='cloud'] {
+  --bg: #f4f5f9; --bg-2: #ffffff; --bg-3: #eceef5; --border: #e1e4ee; --border-2: #cdd2e2;
+  --text: #14172a; --text-2: #4b5170; --text-3: #7a8099;
+  --accent: #5b5bd6; --accent-2: #4747c4; --accent-sub: rgba(91, 91, 214, 0.1); --accent-btn: #ffffff;
+  --danger: #d6293a; --danger-sub: rgba(214, 41, 58, 0.1);
+  --success: #12935a; --success-sub: rgba(18, 147, 90, 0.1);
+  --warning: #b86e00;
+  color-scheme: light;
+}
+
+/* Timer phase colours are the same in every theme so work/rest always read the same across the gym. */
+:root {
+  --phase-work: #2bd36b;
+  --phase-rest: #3d8bff;
+  --phase-prep: #ffb020;
+  --phase-other: #a78bfa;
+}
+
+html, body { background: var(--bg); color: var(--text); }
+body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+*:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: var(--accent-sub); }
+
+@layer components {
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+    min-height: 2.5rem; padding: 0.55rem 1rem; border-radius: 0.75rem; border: 1px solid transparent;
+    font-size: 0.9rem; font-weight: 600; line-height: 1.1; cursor: pointer; user-select: none;
+    transition: background-color 0.15s, border-color 0.15s, transform 0.05s, opacity 0.15s;
+  }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: var(--accent-btn); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-2); }
+  .btn-ghost { background: transparent; border-color: var(--border-2); color: var(--text); }
+  .btn-ghost:hover:not(:disabled) { background: var(--bg-3); }
+  .btn-danger { background: var(--danger-sub); color: var(--danger); }
+  .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
+  .btn-sm { min-height: 2rem; padding: 0.35rem 0.7rem; font-size: 0.82rem; border-radius: 0.6rem; }
+  .btn-lg { min-height: 3.25rem; padding: 0.8rem 1.4rem; font-size: 1.05rem; border-radius: 0.9rem; }
+
+  .input {
+    width: 100%; min-height: 2.6rem; padding: 0.55rem 0.8rem; border-radius: 0.7rem;
+    background: var(--bg); border: 1px solid var(--border-2); color: var(--text); font-size: 0.95rem;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .input::placeholder { color: var(--text-3); }
+  .input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-sub); }
+  .label { display: block; margin-bottom: 0.35rem; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.02em; color: var(--text-2); }
+
+  .card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 1rem; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.18rem 0.6rem; border-radius: 999px;
+    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em; background: var(--bg-3); color: var(--text-2);
+  }
+  .chip-accent { background: var(--accent-sub); color: var(--accent); }
+  .chip-success { background: var(--success-sub); color: var(--success); }
+  .chip-danger { background: var(--danger-sub); color: var(--danger); }
+}
+
+/* ───────────────────────── TV / timer display ─────────────────────────
+   Sizes scale with the shorter screen edge (vmin) so the same layout fills a phone or a 75" TV.
+   The plain vmin line is a fallback for browsers that do not understand clamp(). */
+.tv {
+  --phase: var(--accent);
+  min-height: 100vh; min-height: 100dvh; width: 100%;
+  display: flex; flex-direction: column; position: relative; overflow: hidden;
+  background: var(--bg);
+}
+@supports (background: color-mix(in srgb, red 10%, blue)) {
+  .tv { background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--phase) 24%, var(--bg)) 0%, var(--bg) 62%); }
+}
+.tv[data-phase='work'] { --phase: var(--phase-work); }
+.tv[data-phase='rest'] { --phase: var(--phase-rest); }
+.tv[data-phase='prep'] { --phase: var(--phase-prep); }
+.tv[data-phase='other'] { --phase: var(--phase-other); }
+.tv[data-phase='done'] { --phase: var(--accent); }
+
+.tv-time { font-weight: 800; line-height: 0.9; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; font-size: 26vmin; font-size: clamp(5rem, 27vmin, 44rem); }
+.tv-phase { font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; color: var(--phase); font-size: 4.2vmin; font-size: clamp(1rem, 4.2vmin, 7rem); }
+.tv-exercise { font-weight: 800; line-height: 1.02; letter-spacing: -0.02em; font-size: 8.5vmin; font-size: clamp(1.8rem, 9vmin, 15rem); }
+.tv-reps { font-weight: 800; color: var(--accent); line-height: 1.05; font-size: 7.5vmin; font-size: clamp(1.6rem, 7.5vmin, 13rem); }
+.tv-notes { color: var(--text-2); font-size: 3.4vmin; font-size: clamp(1rem, 3.4vmin, 5.5rem); }
+.tv-meta { color: var(--text-2); font-size: 2.6vmin; font-size: clamp(0.8rem, 2.6vmin, 4rem); }
+.tv-urgent { color: var(--danger); animation: tvpulse 1s ease-in-out infinite; }
+@keyframes tvpulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
+.tv-fade { animation: tvfade 0.6s ease both; }
+@keyframes tvfade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .tv-urgent, .tv-fade { animation: none; } }
+
+/* Compact variant: the same timer inside a card (phone remote), sized by its container instead of the whole screen. */
+.tv-compact { min-height: 0; border: 1px solid var(--border); border-radius: 1rem; }
+.tv-compact .tv-time { font-size: clamp(3.5rem, 18vw, 7rem); }
+.tv-compact .tv-phase { font-size: 0.9rem; }
+.tv-compact .tv-exercise { font-size: clamp(1.4rem, 6vw, 2.2rem); }
+.tv-compact .tv-reps { font-size: clamp(1.2rem, 5vw, 1.8rem); }
+.tv-compact .tv-notes { font-size: 0.95rem; }
+.tv-compact .tv-meta { font-size: 0.8rem; }
+.tv-compact .bar { height: 6px; }
+
+.bar { height: 0.9vmin; min-height: 6px; border-radius: 999px; background: var(--bg-3); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--phase); transition: width 0.2s linear; }

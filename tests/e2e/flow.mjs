@@ -1,0 +1,521 @@
+#!/usr/bin/env node
+/**
+ * End-to-end test: drives a RUNNING copy of the app (default http://localhost:3100) and the PREVIEW database.
+ *
+ *   RESEND_API_KEY= npm run dev -- -p 3100      # in one terminal (email disabled so no real mail is sent)
+ *   npm run test:e2e                            # in another
+ *
+ * It creates a throwaway admin, sessions, TVs and messages, tries to break the security rules, checks that data is
+ * encrypted at rest, and deletes everything it created. It refuses to touch the production database.
+ */
+import { createClient } from '@supabase/supabase-js';
+import bcrypt from 'bcryptjs';
+import { blindIndex, encryptField } from '../../scripts/admin-crypto.mjs';
+
+process.loadEnvFile('.env.local');
+
+const BASE = process.env.E2E_BASE ?? 'http://localhost:3100';
+const ORIGIN = new URL(BASE).origin;
+if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(ORIGIN)) throw new Error('E2E only runs against localhost');
+if (process.env.PREVIEW_SUPABASE_URL === process.env.SUPABASE_URL) throw new Error('Refusing to run: preview and production URLs match');
+
+const env = process.env;
+const db = createClient(env.PREVIEW_SUPABASE_URL, env.PREVIEW_SUPABASE_SECRET_KEY, { auth: { persistSession: false } });
+const startedAt = new Date(Date.now() - 2000).toISOString();
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+function check(name, ok, detail = '') {
+  if (ok) {
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failed++;
+    failures.push(name);
+    console.log(`  ✗ ${name} ${detail ? `\n      -> ${detail}` : ''}`);
+  }
+}
+const section = t => console.log(`\n${t}`);
+const show = r => `HTTP ${r.status} ${JSON.stringify(r.json ?? r.text.slice(0, 160))}`;
+
+class Client {
+  constructor() {
+    this.cookies = new Map();
+  }
+  cookieHeader() {
+    return [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+  async req(method, path, { body, headers = {}, origin = true, rawBody, contentType } = {}) {
+    const h = { ...headers };
+    if (origin) h.Origin = ORIGIN; // a browser adds this to same-origin POSTs
+    if (body !== undefined || rawBody !== undefined) h['Content-Type'] = contentType ?? 'application/json';
+    const cookie = this.cookieHeader();
+    if (cookie) h.Cookie = cookie;
+    const res = await fetch(BASE + path, {
+      method,
+      headers: h,
+      body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: 'manual',
+    });
+    const setCookie = res.headers.getSetCookie?.() ?? [];
+    for (const sc of setCookie) {
+      const [pair] = sc.split(';');
+      const i = pair.indexOf('=');
+      const name = pair.slice(0, i);
+      const val = pair.slice(i + 1);
+      if (val === '' || /max-age=0/i.test(sc) || /expires=thu, 01 jan 1970/i.test(sc)) this.cookies.delete(name);
+      else this.cookies.set(name, val);
+    }
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* not JSON */
+    }
+    return { status: res.status, json, text, headers: res.headers, setCookie };
+  }
+  get = (p, o) => this.req('GET', p, o);
+  post = (p, body, o) => this.req('POST', p, { body: body ?? {}, ...o });
+  put = (p, body, o) => this.req('PUT', p, { body, ...o });
+  patch = (p, body, o) => this.req('PATCH', p, { body, ...o });
+  del = (p, o) => this.req('DELETE', p, o);
+}
+
+const stamp = Date.now().toString(36);
+const created = { users: [], sessions: [], tvs: [], messages: [] };
+
+async function insertUser({ username, name, email, password, mustChange = true }) {
+  const { data, error } = await db
+    .from('ath_users')
+    .insert({
+      username_idx: blindIndex(username, 'username', env.BLIND_INDEX_SECRET),
+      username_enc: encryptField(username, 'ath_users.username', env.ENCRYPTION_KEY),
+      full_name_enc: encryptField(name, 'ath_users.full_name', env.ENCRYPTION_KEY),
+      email_enc: encryptField(email, 'ath_users.email', env.ENCRYPTION_KEY),
+      email_idx: blindIndex(email, 'email', env.BLIND_INDEX_SECRET),
+      password_hash: await bcrypt.hash(password, 12),
+      must_change_password: mustChange,
+      digest_enabled: false,
+    })
+    .select('id')
+    .single();
+  if (error) throw new Error(`could not create test user: ${error.message}`);
+  created.users.push(data.id);
+  return data.id;
+}
+
+const todayChicago = () => {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const g = t => p.find(x => x.type === t).value;
+  return `${g('year')}-${g('month')}-${g('day')}`;
+};
+const addDays = (ymd, n) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+
+const blk = (id, kind, seconds, extra = {}) => ({ type: 'block', id, label: '', kind, seconds, ...extra });
+const PLAN = [
+  blk('b1', 'prep', 10, { label: 'Get ready' }),
+  { type: 'group', id: 'g1', label: 'Set', repeat: 3, children: [blk('b2', 'work', 40, { exercise: 'Back Squat', reps: '5 x 5', notes: 'Drive through the floor' }), blk('b3', 'rest', 20)] },
+];
+
+async function main() {
+  const TODAY = todayChicago();
+  const ADMIN = { username: `e2e.admin.${stamp}`, name: 'E2E Admin', email: `e2e.admin.${stamp}@example.invalid`, temp: 'Temp-Pass-9xQz' };
+  const NEWPASS = 'Strong-Pass-4829';
+  await insertUser({ ...ADMIN, password: ADMIN.temp });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  section('1. Public surface and security headers');
+  const anon = new Client();
+  let r = await anon.get('/api/users');
+  check('anonymous API call is rejected (401)', r.status === 401 && r.json?.code === 'UNAUTHENTICATED', show(r));
+  r = await anon.get('/dashboard');
+  check('anonymous /dashboard redirects to /login', r.status >= 300 && r.status < 400 && /\/login$/.test(r.headers.get('location') ?? ''), `HTTP ${r.status} -> ${r.headers.get('location')}`);
+  r = await anon.get('/login');
+  const csp = r.headers.get('content-security-policy') ?? '';
+  check('login page loads', r.status === 200, `HTTP ${r.status}`);
+  check('CSP has a per-request nonce and blocks framing', /script-src[^;]*'nonce-[A-Za-z0-9+/=]+'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
+  check('security headers are set', r.headers.get('x-frame-options') === 'DENY' && r.headers.get('x-content-type-options') === 'nosniff' && !!r.headers.get('strict-transport-security') && !!r.headers.get('permissions-policy') && !!r.headers.get('referrer-policy'));
+  check('server does not advertise its framework (x-powered-by)', !r.headers.get('x-powered-by'));
+  check('login page HTML carries the nonce on its scripts', /<script[^>]*nonce="/.test(r.text));
+  r = await anon.get('/api/users');
+  check('API responses are never cached', /no-store/.test(r.headers.get('cache-control') ?? ''), r.headers.get('cache-control'));
+  r = await anon.get('/tv');
+  check('TV page is reachable without a login (shows the PIN screen)', r.status === 200);
+  r = await anon.get('/api/tv/state');
+  check('unpaired TV state -> 401 NOT_PAIRED', r.status === 401 && r.json?.code === 'NOT_PAIRED', show(r));
+  r = await anon.get('/api/tv/info');
+  check('unpaired TV info -> 401', r.status === 401, show(r));
+  r = await anon.post('/api/tv/command', { type: 'pause' });
+  check('unpaired TV command -> 401', r.status === 401, show(r));
+  r = await anon.get('/api/cron/digest', { origin: false });
+  check('cron route without the secret -> 401', r.status === 401, show(r));
+  r = await anon.get('/api/cron/digest', { origin: false, headers: { Authorization: 'Bearer wrong' } });
+  check('cron route with a wrong secret -> 401', r.status === 401, show(r));
+
+  section('2. CSRF and input hardening');
+  r = await anon.req('POST', '/api/auth/login', { body: { username: 'a', password: 'b' }, origin: false, headers: { Origin: 'https://evil.example' } });
+  check('cross-origin POST is blocked (403)', r.status === 403, show(r));
+  r = await anon.req('POST', '/api/auth/login', { body: { username: 'a', password: 'b' }, origin: false });
+  check('POST with no origin signal is blocked (403)', r.status === 403, show(r));
+  r = await anon.req('POST', '/api/auth/login', { body: { username: 'a', password: 'b' }, headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  check('Sec-Fetch-Site: cross-site is blocked (403)', r.status === 403, show(r));
+  r = await anon.req('POST', '/api/auth/login', { rawBody: 'username=a&password=b', contentType: 'application/x-www-form-urlencoded' });
+  check('form-encoded body is refused (415)', r.status === 415, show(r));
+  r = await anon.post('/api/auth/login', { username: 'a', password: 'b', admin: true });
+  check('unknown JSON fields are rejected (400)', r.status === 400, show(r));
+  r = await anon.req('POST', '/api/auth/login', { rawBody: '{not json', contentType: 'application/json' });
+  check('malformed JSON -> 400, not a crash', r.status === 400, show(r));
+
+  section('3. Sign-in, rate limiting and the forced password change');
+  const unknownMsg = (await anon.post('/api/auth/login', { username: `ghost.${stamp}`, password: 'whatever-123' })).json?.error;
+  r = await anon.post('/api/auth/login', { username: ADMIN.username, password: 'wrong-password-1' });
+  check('wrong password -> 401', r.status === 401, show(r));
+  check('wrong password and unknown user give the SAME message (no username leak)', r.json?.error === unknownMsg, `${r.json?.error} vs ${unknownMsg}`);
+  const limited = new Client();
+  let last;
+  for (let i = 0; i < 6; i++) last = await limited.post('/api/auth/login', { username: `lockout.${stamp}`, password: 'nope-nope-1' });
+  check('6th wrong attempt for one username -> 429', last.status === 429, show(last));
+
+  const admin = new Client();
+  r = await admin.post('/api/auth/login', { username: ADMIN.username, password: ADMIN.temp });
+  check('login with the temporary password works', r.status === 200 && r.json?.mustChangePassword === true, show(r));
+  const sc = r.setCookie.join(' | ');
+  check('session cookie is HttpOnly and SameSite=Lax', /httponly/i.test(sc) && /samesite=lax/i.test(sc), sc);
+  const oldCookies = new Map(admin.cookies);
+
+  r = await admin.get('/api/users');
+  check('temporary-password session cannot use the API (403)', r.status === 403 && r.json?.code === 'PASSWORD_CHANGE_REQUIRED', show(r));
+  r = await admin.get('/dashboard');
+  check('temporary-password session is redirected to /change-password', r.status >= 300 && r.status < 400 && /\/change-password$/.test(r.headers.get('location') ?? ''), `HTTP ${r.status} -> ${r.headers.get('location')}`);
+  r = await admin.get('/change-password');
+  check('change-password page renders', r.status === 200, `HTTP ${r.status}`);
+
+  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: 'short1' });
+  check('weak password (too short) rejected', r.status === 400, show(r));
+  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: 'onlyletterspassword' });
+  check('password without a number rejected', r.status === 400, show(r));
+  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: ADMIN.temp });
+  check('reusing the temporary password rejected', r.status === 400, show(r));
+  r = await admin.post('/api/auth/change-password', { currentPassword: 'not-the-password', newPassword: NEWPASS });
+  check('wrong current password rejected', r.status === 400, show(r));
+  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: NEWPASS });
+  check('valid new password accepted', r.status === 200, show(r));
+  const staleJar = new Client();
+  staleJar.cookies = oldCookies;
+  r = await staleJar.get('/api/me');
+  check('the OLD session stops working after a password change', r.status === 401, show(r));
+  r = await admin.get('/api/me');
+  check('this device stays signed in with a fresh session', r.status === 200 && r.json?.user?.username === ADMIN.username, show(r));
+  r = await admin.get('/change-password');
+  check('/change-password no longer applies once a real password is set', r.status >= 300 && r.status < 400, `HTTP ${r.status}`);
+  r = await admin.get('/dashboard');
+  check('dashboard renders for a signed-in person', r.status === 200 && /MHS Athletics Hub/.test(r.text), `HTTP ${r.status}`);
+  for (const p of ['/dashboard/schedule', '/dashboard/control', '/dashboard/tvs', '/dashboard/messages', '/dashboard/users', '/dashboard/settings']) {
+    const pr = await admin.get(p);
+    check(`page ${p} renders`, pr.status === 200, `HTTP ${pr.status}`);
+  }
+
+  section('4. People: create, safeguards, reset, deactivate, delete');
+  const coachName = `e2e.coach.${stamp}`;
+  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: `${coachName}@example.invalid`, username: 'x' });
+  check('invalid username rejected', r.status === 400, show(r));
+  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: 'not-an-email', username: coachName });
+  check('invalid email rejected', r.status === 400, show(r));
+  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: `${coachName}@example.invalid`, username: coachName });
+  const emailOff = r.status === 200 && r.json?.emailSent === false && !!r.json?.tempPassword;
+  check('new person created (email disabled in this test, so the temp password is handed back)', emailOff, show(r));
+  const coachId = r.json?.user?.id;
+  if (coachId) created.users.push(coachId);
+  const coachTemp = r.json?.tempPassword;
+  check('temp password has the readable format', /^[A-Za-z2-9]{4}-[A-Za-z2-9]{4}-[A-Za-z2-9]{4}$/.test(coachTemp ?? ''), coachTemp);
+  r = await admin.post('/api/users', { fullName: 'Dup', email: `other.${coachName}@example.invalid`, username: coachName });
+  check('duplicate username -> 409', r.status === 409, show(r));
+  r = await admin.post('/api/users', { fullName: 'Dup', email: `${coachName}@example.invalid`, username: `dup.${stamp}` });
+  check('duplicate email -> 409', r.status === 409, show(r));
+
+  if (coachId) {
+    const coach = new Client();
+    r = await coach.post('/api/auth/login', { username: coachName.toUpperCase(), password: coachTemp });
+    check('the new person can sign in (username is not case sensitive)', r.status === 200 && r.json?.mustChangePassword === true, show(r));
+    r = await coach.post('/api/auth/change-password', { currentPassword: coachTemp, newPassword: 'Coach-Pass-7731' });
+    check('new person sets their own password', r.status === 200, show(r));
+    r = await coach.get('/api/users');
+    check('every person is a full admin (can list people)', r.status === 200 && r.json?.users?.length >= 2, show(r));
+
+    r = await admin.patch(`/api/users/${coachId}`, { fullName: 'E2E Coach Renamed' });
+    check('edit a person', r.status === 200 && r.json?.user?.fullName === 'E2E Coach Renamed', show(r));
+    r = await admin.post(`/api/users/${coachId}/reset`);
+    const resetTemp = r.json?.tempPassword;
+    check('reset password returns a new temporary password', r.status === 200 && !!resetTemp, show(r));
+    r = await coach.get('/api/me');
+    check('reset signs the person out everywhere', r.status === 401, show(r));
+    r = await admin.patch(`/api/users/${coachId}`, { active: false });
+    check('deactivate a person', r.status === 200 && r.json?.user?.active === false, show(r));
+    r = await new Client().post('/api/auth/login', { username: coachName, password: resetTemp });
+    check('a deactivated person cannot sign in, even with the correct password', r.status === 401, show(r));
+    r = await admin.patch(`/api/users/${coachId}`, { active: true });
+    check('reactivate', r.status === 200 && r.json?.user?.active === true, show(r));
+    r = await new Client().post('/api/auth/login', { username: coachName, password: resetTemp });
+    check('a reactivated person can sign in again', r.status === 200, show(r));
+  }
+
+  const meId = (await admin.get('/api/me')).json?.user?.id;
+  r = await admin.patch(`/api/users/${meId}`, { active: false });
+  check('you cannot deactivate yourself', r.status === 400, show(r));
+  r = await admin.del(`/api/users/${meId}`);
+  check('you cannot delete yourself', r.status === 400, show(r));
+  r = await admin.post(`/api/users/${meId}/reset`);
+  check('you cannot reset your own password through the admin route', r.status === 400, show(r));
+  r = await admin.patch('/api/users/not-a-uuid', { active: false });
+  check('malformed user id -> 404', r.status === 404, show(r));
+  r = await admin.patch('/api/users/00000000-0000-4000-8000-000000000000', { active: false });
+  check('unknown user id -> 404', r.status === 404, show(r));
+  r = await admin.patch(`/api/users/${coachId ?? meId}`, {});
+  check('empty update rejected', r.status === 400, show(r));
+  r = await admin.patch(`/api/users/${coachId ?? meId}`, { role: 'owner' });
+  check('unknown field (role) rejected', r.status === 400, show(r));
+  if (coachId) {
+    r = await admin.del(`/api/users/${coachId}`);
+    check('delete a person', r.status === 200, show(r));
+  }
+
+  section('5. Workouts and the schedule');
+  const sessionBody = { date: TODAY, startTime: '15:30', team: `Varsity Football ${stamp}`, title: 'Lower body strength', notes: 'Bring wraps', plan: PLAN };
+  r = await admin.post('/api/sessions', { ...sessionBody, plan: [blk('z', 'work', 0)] });
+  check('timed block with 0 seconds rejected', r.status === 400, show(r));
+  let deep = blk('d', 'work', 5);
+  for (let i = 0; i < 4; i++) deep = { type: 'group', id: `dg${i}`, repeat: 2, children: [deep] };
+  r = await admin.post('/api/sessions', { ...sessionBody, plan: [deep] });
+  check('over-nested plan rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...sessionBody, plan: [{ type: 'group', id: 'huge', repeat: 99, children: [{ type: 'group', id: 'h2', repeat: 99, children: [blk('h3', 'work', 1)] }] }] });
+  check('plan that would expand to thousands of steps rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...sessionBody, extra: 1 });
+  check('unknown field rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...sessionBody, date: '2026-02-31' });
+  check('impossible date rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...sessionBody, startTime: '25:99' });
+  check('invalid time rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...sessionBody, team: '  ' });
+  check('blank team rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...sessionBody, title: 'x'.repeat(500) });
+  check('oversized title rejected', r.status === 400, show(r));
+
+  r = await admin.post('/api/sessions', sessionBody);
+  check('create a workout', r.status === 200 && !!r.json?.session?.id, show(r));
+  const sid = r.json?.session?.id;
+  if (sid) created.sessions.push(sid);
+  r = await admin.post('/api/sessions', { ...sessionBody, startTime: null, team: `Volleyball ${stamp}`, title: 'Plyo day' });
+  const sid2 = r.json?.session?.id;
+  if (sid2) created.sessions.push(sid2);
+  check('several teams on the same day (second workout)', r.status === 200 && !!sid2, show(r));
+
+  r = await admin.get(`/api/sessions?date=${TODAY}`);
+  const mine = r.json?.sessions?.filter(s => s.id === sid || s.id === sid2) ?? [];
+  check('list a day shows both teams', r.status === 200 && mine.length === 2, show(r));
+  check('team with a start time is listed before the one without', mine[0]?.id === sid, mine.map(s => s.team).join(' | '));
+  check('plan round-trips exactly (exercise, reps, notes)', JSON.stringify(mine.find(s => s.id === sid)?.plan) === JSON.stringify(PLAN));
+  r = await admin.get(`/api/sessions?from=${TODAY}&to=${addDays(TODAY, 6)}`);
+  check('week range works', r.status === 200 && r.json?.sessions?.length >= 2, show(r));
+  r = await admin.get(`/api/sessions?from=${TODAY}&to=${addDays(TODAY, 120)}`);
+  check('range over 62 days rejected', r.status === 400, show(r));
+  r = await admin.get('/api/sessions');
+  check('missing date params rejected', r.status === 400, show(r));
+  r = await admin.get(`/api/sessions/${sid}`);
+  check('get one workout', r.status === 200 && r.json?.session?.title === 'Lower body strength', show(r));
+  r = await admin.put(`/api/sessions/${sid}`, { ...sessionBody, title: 'Lower body strength v2' });
+  check('update a workout', r.status === 200 && r.json?.session?.title === 'Lower body strength v2', show(r));
+  r = await admin.get('/api/sessions/00000000-0000-4000-8000-000000000000');
+  check('unknown workout -> 404', r.status === 404, show(r));
+  r = await admin.get('/api/sessions/not-a-uuid');
+  check('malformed workout id -> 404', r.status === 404, show(r));
+  r = await admin.post('/api/sessions/copy', { from: TODAY, to: TODAY });
+  check('copying a day onto itself rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions/copy', { from: addDays(TODAY, 40), to: addDays(TODAY, 41) });
+  check('copying an empty day rejected', r.status === 400, show(r));
+  const tomorrow = addDays(TODAY, 1);
+  r = await admin.post('/api/sessions/copy', { from: TODAY, to: tomorrow });
+  const copies = r.json?.sessions ?? [];
+  copies.forEach(s => created.sessions.push(s.id));
+  check('copy a day onto another', r.status === 200 && copies.length >= 2, show(r));
+
+  section('6. Quotes and messages');
+  r = await admin.post('/api/messages', { kind: 'quote', text: '', author: '' });
+  check('empty message rejected', r.status === 400, show(r));
+  r = await admin.post('/api/messages', { kind: 'quote', text: 'Earn it every rep.', author: 'Coach <b>x</b>' });
+  const mid = r.json?.message?.id;
+  if (mid) created.messages.push(mid);
+  check('add a quote', r.status === 200 && !!mid, show(r));
+  r = await admin.patch(`/api/messages/${mid}`, { active: false });
+  check('hide a quote', r.status === 200 && r.json?.message?.active === false, show(r));
+  r = await admin.get('/api/messages');
+  check('list quotes (author kept as plain text)', r.status === 200 && r.json?.messages?.some(m => m.id === mid && m.author === 'Coach <b>x</b>'), show(r));
+
+  section('7. TVs: pairing, device control, concurrency');
+  r = await admin.post('/api/tvs', { name: `E2E TV ${stamp}` });
+  const tvId = r.json?.tv?.id;
+  const pin = r.json?.pin;
+  if (tvId) created.tvs.push(tvId);
+  check('create a TV and get an 8-digit PIN', r.status === 200 && /^\d{8}$/.test(pin ?? ''), show(r));
+  const tvRow = (await db.from('ath_tvs').select('*').eq('id', tvId).single()).data;
+  check('PIN is stored only as a hash', !!tvRow && tvRow.pair_pin_hash?.length === 64 && !JSON.stringify(tvRow).includes(pin), JSON.stringify(tvRow));
+  check('TV name is encrypted at rest', tvRow?.name_enc?.startsWith('v1.') && !tvRow.name_enc.includes('E2E'));
+
+  const tv = new Client();
+  r = await tv.post('/api/tv/pair', { pin: '00000000' });
+  check('wrong PIN rejected', r.status === 401, show(r));
+  r = await tv.post('/api/tv/pair', { pin: 'abcd' });
+  check('malformed PIN rejected', r.status === 401, show(r));
+  r = await tv.post('/api/tv/pair', { pin });
+  check('correct PIN pairs the TV and sets a device cookie', r.status === 200 && r.setCookie.some(c => /^ath_tv=/.test(c) && /httponly/i.test(c)), show(r));
+  r = await new Client().post('/api/tv/pair', { pin });
+  check('a PIN works only once', r.status === 401, show(r));
+
+  r = await tv.get('/api/tv/state');
+  check('paired TV reads its state (idle)', r.status === 200 && r.json?.state?.status === 'idle' && r.json?.tv?.name === `E2E TV ${stamp}`, show(r));
+  r = await tv.get('/api/tv/info');
+  check("TV info lists today's workouts and quotes", r.status === 200 && r.json?.sessions?.some(s => s.id === sid) && Array.isArray(r.json?.messages), show(r));
+  check('TV info carries exercise summaries', r.json?.sessions?.find(s => s.id === sid)?.exercises?.[0]?.exercise === 'Back Squat');
+  r = await tv.get('/api/users');
+  check('a TV device cannot reach people/admin routes', r.status === 401, show(r));
+  r = await tv.post('/api/sessions', sessionBody);
+  check('a TV device cannot create workouts', r.status === 401, show(r));
+  const forged = new Client();
+  const goodCookie = tv.cookies.get('ath_tv') ?? '';
+  forged.cookies.set('ath_tv', goodCookie.slice(0, -2) + (goodCookie.endsWith('AA') ? 'BB' : 'AA'));
+  r = await forged.get('/api/tv/state');
+  check('a tampered device cookie is rejected', r.status === 401, show(r));
+
+  r = await tv.post('/api/tv/command', { type: 'hack' });
+  check('unknown command rejected', r.status === 400, show(r));
+  r = await tv.post('/api/tv/command', { type: 'start', sessionId: '00000000-0000-4000-8000-000000000000' });
+  check('starting a workout that does not exist -> 404', r.status === 404, show(r));
+  r = await tv.post('/api/tv/command', { type: 'start', sessionId: sid, steps: [] });
+  check('client-supplied steps are rejected (server builds them)', r.status === 400, show(r));
+  r = await tv.post('/api/tv/command', { type: 'add', seconds: 99999 });
+  check('absurd time adjustment rejected', r.status === 400, show(r));
+  r = await tv.post('/api/tv/command', { type: 'pause' });
+  check('pausing while idle changes nothing', r.status === 200 && r.json?.state?.status === 'idle', show(r));
+
+  r = await tv.post('/api/tv/command', { type: 'start', sessionId: sid });
+  check('start a workout from the TV (no sign-in needed)', r.status === 200 && r.json?.state?.status === 'running' && r.json.state.steps.length === 7 && r.json.state.team.startsWith('Varsity'), show(r));
+  const first = r.json?.state;
+  check('the TV state carries the exercise and reps for the big display', first?.steps?.[1]?.exercise === 'Back Squat' && first?.steps?.[1]?.reps === '5 x 5');
+  check('server clock is returned for sync', Math.abs(r.json?.serverNow - Date.now()) < 5000);
+  r = await tv.post('/api/tv/command', { type: 'pause' });
+  check('pause', r.json?.state?.status === 'paused', show(r));
+  r = await tv.post('/api/tv/command', { type: 'resume' });
+  check('resume', r.json?.state?.status === 'running', show(r));
+  r = await tv.post('/api/tv/command', { type: 'next' });
+  check('next block', r.json?.state?.stepIndex === 1, show(r));
+  r = await tv.post('/api/tv/command', { type: 'add', seconds: 30 });
+  check('add 30 seconds', r.status === 200, show(r));
+  r = await tv.post('/api/tv/command', { type: 'prev' });
+  check('previous block', r.status === 200, show(r));
+  r = await tv.post('/api/tv/command', { type: 'restart' });
+  check('restart', r.json?.state?.stepIndex === 0, show(r));
+
+  // A phone (signed-in coach) sees and controls the same timer.
+  r = await admin.get(`/api/tvs/${tvId}/state`);
+  check('a signed-in phone sees the same live state', r.status === 200 && r.json?.state?.status === 'running' && r.json?.tv?.paired === true, show(r));
+  r = await admin.post(`/api/tvs/${tvId}/command`, { type: 'pause' });
+  check('a signed-in phone can control the TV', r.json?.state?.status === 'paused', show(r));
+  r = await tv.get('/api/tv/state');
+  check("and the TV sees the phone's change", r.json?.state?.status === 'paused', show(r));
+  r = await admin.post(`/api/tvs/${tvId}/command`, { type: 'resume' });
+
+  // Concurrency: many simultaneous commands must never be lost or half-applied.
+  const before = (await tv.get('/api/tv/state')).json.state.version;
+  const results = await Promise.all(Array.from({ length: 10 }, () => tv.post('/api/tv/command', { type: 'add', seconds: 1 })));
+  const ok = results.filter(x => x.status === 200).length;
+  const busy = results.filter(x => x.status === 409).length;
+  const after = (await tv.get('/api/tv/state')).json.state.version;
+  check('10 simultaneous commands: each is applied once or told to retry (no 500s)', ok + busy === 10 && ok >= 1, `ok=${ok} busy=${busy} other=${10 - ok - busy}`);
+  check('no lost updates: version rose by exactly the number of successes', after - before === ok, `before=${before} after=${after} ok=${ok}`);
+
+  const stRow = (await db.from('ath_tvs').select('state_enc').eq('id', tvId).single()).data;
+  check('timer state (with exercise names) is encrypted at rest', stRow?.state_enc?.startsWith('v1.') && !stRow.state_enc.includes('Back Squat'));
+
+  r = await tv.post('/api/tv/command', { type: 'stop' });
+  check('stop clears the TV', r.json?.state?.status === 'idle', show(r));
+
+  r = await admin.post(`/api/tvs/${tvId}/unpair`);
+  check('disconnect a TV', r.status === 200, show(r));
+  r = await tv.get('/api/tv/state');
+  check('a disconnected TV falls back to the PIN screen (401 NOT_PAIRED)', r.status === 401 && r.json?.code === 'NOT_PAIRED', show(r));
+  r = await admin.post(`/api/tvs/${tvId}/pin`);
+  const pin2 = r.json?.pin;
+  check('issue a fresh PIN', r.status === 200 && /^\d{8}$/.test(pin2 ?? ''), show(r));
+  r = await new Client().post('/api/tv/pair', { pin: pin2 });
+  check('the new PIN re-pairs a screen', r.status === 200, show(r));
+  r = await admin.patch(`/api/tvs/${tvId}`, { name: `E2E TV renamed ${stamp}` });
+  check('rename a TV', r.status === 200, show(r));
+  const spam = new Client();
+  let sp;
+  for (let i = 0; i < 12; i++) sp = await spam.post('/api/tv/pair', { pin: String(10000000 + i) });
+  check('PIN guessing is rate limited (429 after repeated misses)', sp.status === 429, show(sp));
+
+  section('8. Stored data is encrypted at rest');
+  const uRow = (await db.from('ath_users').select('*').eq('id', meId).single()).data;
+  const plain = JSON.stringify(uRow);
+  check('username, name and email are ciphertext', ['username_enc', 'full_name_enc', 'email_enc'].every(k => uRow[k].startsWith('v1.')) && !plain.includes(ADMIN.username) && !plain.includes('E2E Admin') && !plain.includes('example.invalid'));
+  check('password is a bcrypt hash (cost 12), never the password', /^\$2[aby]\$12\$/.test(uRow.password_hash) && !plain.includes(NEWPASS));
+  const sRow = (await db.from('ath_team_sessions').select('*').eq('id', sid).single()).data;
+  const sPlain = JSON.stringify(sRow);
+  check('workout team, title, notes and plan are ciphertext', ['team_enc', 'title_enc', 'notes_enc', 'plan_enc'].every(k => sRow[k].startsWith('v1.')) && !/Varsity|Lower body|Back Squat|wraps/.test(sPlain));
+  const mRow = (await db.from('ath_messages').select('*').eq('id', mid).single()).data;
+  check('quote text is ciphertext', mRow.text_enc.startsWith('v1.') && !JSON.stringify(mRow).includes('Earn it'));
+  const audit = (await db.from('ath_audit_log').select('*').gte('created_at', startedAt).limit(5)).data ?? [];
+  check('audit trail is being written and its details are encrypted', audit.length > 0 && audit.every(a => !a.details_enc || a.details_enc.startsWith('v1.')) && !JSON.stringify(audit).includes(ADMIN.username));
+  const attempts = (await db.from('ath_login_attempts').select('*').gte('created_at', startedAt).limit(20)).data ?? [];
+  check('rate-limit records hold only hashes (no usernames or IPs)', attempts.length > 0 && attempts.every(a => /^[0-9a-f]{64}$/.test(a.subject_hash)) && !JSON.stringify(attempts).includes('lockout'));
+
+  section('9. Daily email route');
+  r = await anon.get('/api/cron/digest', { origin: false, headers: { Authorization: `Bearer ${env.CRON_SECRET}` } });
+  check('with the right secret the route runs; with email disabled it fails cleanly (500) and releases its claim', r.status === 500 || r.status === 200, show(r));
+  const claim = (await db.from('ath_digest_log').select('digest_date').eq('digest_date', TODAY)).data ?? [];
+  check('a failed send does not leave an "already sent" marker behind', r.status === 200 || claim.length === 0, JSON.stringify(claim));
+
+  section('10. Sign out');
+  r = await admin.post('/api/auth/logout');
+  check('sign out', r.status === 200, show(r));
+  r = await admin.get('/api/me');
+  check('after sign out the API is closed again', r.status === 401, show(r));
+}
+
+async function cleanup() {
+  try {
+    if (created.tvs.length) await db.from('ath_tvs').delete().in('id', created.tvs);
+    if (created.sessions.length) await db.from('ath_team_sessions').delete().in('id', created.sessions);
+    if (created.messages.length) await db.from('ath_messages').delete().in('id', created.messages);
+    // Sessions created by the "copy a day" test belong to the test admin; sweep anything it created.
+    if (created.users.length) await db.from('ath_team_sessions').delete().in('created_by', created.users);
+    if (created.users.length) await db.from('ath_users').delete().in('id', created.users);
+    await db.from('ath_audit_log').delete().gte('created_at', startedAt);
+    await db.from('ath_login_attempts').delete().gte('created_at', startedAt);
+    await db.from('ath_digest_log').delete().gte('sent_at', startedAt);
+    console.log('\nCleaned up all test data.');
+  } catch (e) {
+    console.error('\nCLEANUP FAILED (remove e2e rows by hand):', e.message);
+  }
+}
+
+try {
+  await main();
+} catch (e) {
+  failed++;
+  failures.push('script crashed');
+  console.error('\nTest script crashed:', e);
+} finally {
+  await cleanup();
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) {
+  console.log('Failed:\n - ' + failures.join('\n - '));
+  process.exit(1);
+}

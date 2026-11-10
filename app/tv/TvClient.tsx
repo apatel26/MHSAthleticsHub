@@ -1,0 +1,245 @@
+'use client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
+import { toast } from 'sonner';
+import { Maximize, Minimize, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2, WifiOff } from 'lucide-react';
+import { audioRunning, playTone, unlockAudio } from '@/components/audio';
+import { errorMessage } from '@/components/api';
+import { useBeeps, useTick, useTvFeed, useTvInfo } from '@/components/useTvFeed';
+import { TimerView } from '@/components/tv/TimerView';
+import { IdleScreen, PairScreen } from '@/components/tv/TvScreens';
+import { resolve } from '@/lib/timer/engine';
+import type { ClientCommand } from '@/lib/timer/schema';
+
+const CONTROLS_HIDE_MS = 6000;
+
+export function TvClient() {
+  const { feed, serverNow, send, refresh } = useTvFeed({ kind: 'device' });
+  const paired = feed.status === 'ready';
+  const info = useTvInfo(paired);
+  useTick(100);
+
+  const [soundOn, setSoundOn] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
+  const [starting, setStarting] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const state = feed.state;
+  const running = state.status === 'running';
+  const showingTimer = state.status !== 'idle';
+  // playTone() itself does nothing while the browser still has audio locked, so beeps can stay enabled.
+  useBeeps(state, serverNow, paired);
+
+  // Browsers keep audio locked until a key press or click. The first one unlocks it for good.
+  useEffect(() => {
+    let confirmed = false;
+    const unlock = () => {
+      const ok = unlockAudio();
+      if (ok && !confirmed) {
+        confirmed = true;
+        playTone('tick'); // a soft confirmation that sound works
+      }
+      if (ok) {
+        window.removeEventListener('pointerdown', unlock);
+        window.removeEventListener('keydown', unlock);
+      }
+    };
+    unlockAudio(); // succeeds straight away on browsers/kiosks that allow autoplay
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    // The banner follows the real audio state, so it disappears as soon as sound is actually available.
+    const id = setInterval(() => setSoundOn(audioRunning()), 500);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Keep the screen awake while the TV page is open (supported by modern Chrome; ignored elsewhere).
+  useEffect(() => {
+    let lock: { release: () => Promise<void> } | null = null;
+    let cancelled = false;
+    const acquire = async () => {
+      try {
+        if (cancelled || document.hidden || !('wakeLock' in navigator)) return;
+        lock = await (navigator as Navigator & { wakeLock: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } }).wakeLock.request('screen');
+      } catch {
+        /* denied or unsupported: the TV simply may dim, which is a device setting */
+      }
+    };
+    void acquire();
+    const onVisible = () => document.visibilityState === 'visible' && void acquire();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      void lock?.release().catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen?.();
+    else void document.documentElement.requestFullscreen?.().catch(() => undefined);
+  }, []);
+
+  const run = useCallback(
+    async (cmd: ClientCommand) => {
+      try {
+        await send(cmd);
+      } catch (e) {
+        toast.error(errorMessage(e));
+      }
+    },
+    [send],
+  );
+
+  const start = useCallback(
+    async (sessionId: string) => {
+      setStarting(sessionId);
+      try {
+        await send({ type: 'start', sessionId });
+      } catch (e) {
+        toast.error(errorMessage(e));
+      } finally {
+        setStarting(null);
+      }
+    },
+    [send],
+  );
+
+  const poke = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      setControlsVisible(false);
+      setConfirmStop(false);
+    }, CONTROLS_HIDE_MS);
+  }, []);
+
+  useEffect(() => () => hideTimer.current && clearTimeout(hideTimer.current), []);
+
+  // Keyboard / TV-remote shortcuts.
+  useEffect(() => {
+    if (!paired) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return;
+      poke();
+      const idle = state.status === 'idle';
+      if (idle && /^[1-9]$/.test(e.key)) {
+        const s = info?.sessions[Number(e.key) - 1];
+        if (s) void start(s.id);
+        return;
+      }
+      if (e.key === 'f' || e.key === 'F') return toggleFullscreen();
+      if (idle) return;
+      if (e.key === ' ' || e.key === 'k') {
+        e.preventDefault();
+        void run({ type: state.status === 'paused' ? 'resume' : 'pause' });
+      } else if (e.key === 'ArrowRight') void run({ type: 'next' });
+      else if (e.key === 'ArrowLeft') void run({ type: 'prev' });
+      else if (e.key === '+' || e.key === '=') void run({ type: 'add', seconds: 30 });
+      else if (e.key === '-') void run({ type: 'add', seconds: -30 });
+      else if (e.key === 'r' || e.key === 'R') void run({ type: 'restart' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [paired, state.status, info, run, start, poke, toggleFullscreen]);
+
+  if (feed.status === 'loading') {
+    return (
+      <div className="tv items-center justify-center">
+        <Image src="/logo.png" alt="MHS Athletics Hub" width={960} height={640} priority className="h-auto w-[min(60vw,30rem)] animate-pulse" />
+      </div>
+    );
+  }
+  if (feed.status === 'unpaired') return <PairScreen onPaired={refresh} />;
+  if (feed.status === 'missing') {
+    return (
+      <div className="tv items-center justify-center px-6 text-center">
+        <p className="tv-exercise">This screen was removed.</p>
+      </div>
+    );
+  }
+
+  const now = serverNow();
+  const pos = resolve(state, now);
+  const done = !!pos?.done;
+
+  const status = (
+    <div className="flex items-center gap-2">
+      {feed.offline ? (
+        <span className="chip chip-danger" title="Cannot reach the server. The timer keeps running.">
+          <WifiOff size={14} /> Offline
+        </span>
+      ) : null}
+      <button className="btn btn-ghost btn-sm" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}>
+        {fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
+      </button>
+    </div>
+  );
+
+  return (
+    <div onPointerMove={poke} onPointerDown={poke} className="relative">
+      {showingTimer ? (
+        <TimerView state={state} now={now} rightSlot={controlsVisible || feed.offline ? status : null} />
+      ) : (
+        <IdleScreen info={info} now={now} onStart={start} starting={starting} />
+      )}
+
+      {!soundOn ? (
+        <div className="pointer-events-none fixed bottom-3 left-3 z-20 flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-sm text-ink">
+          <Volume2 size={16} /> Press any key or click once to turn sound on
+        </div>
+      ) : null}
+
+      {showingTimer ? (
+        <div
+          className={`fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-4 transition-all duration-300 ${controlsVisible || state.status === 'paused' || done ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-6 opacity-0'}`}
+        >
+          <div className="card flex flex-wrap items-center justify-center gap-2 bg-bg-2 p-2 shadow-2xl">
+            <button className="btn btn-ghost btn-lg" onClick={() => run({ type: 'restart' })} aria-label="Restart workout">
+              <RotateCcw size={22} />
+            </button>
+            <button className="btn btn-ghost btn-lg" onClick={() => run({ type: 'prev' })} aria-label="Previous block">
+              <SkipBack size={22} />
+            </button>
+            {done ? null : (
+              <button className="btn btn-primary btn-lg min-w-[8rem]" onClick={() => run({ type: running ? 'pause' : 'resume' })}>
+                {running ? <Pause size={22} /> : <Play size={22} />} {running ? 'Pause' : 'Resume'}
+              </button>
+            )}
+            <button className="btn btn-ghost btn-lg" onClick={() => run({ type: 'next' })} aria-label="Next block" disabled={done}>
+              <SkipForward size={22} />
+            </button>
+            <button className="btn btn-ghost btn-lg" onClick={() => run({ type: 'add', seconds: 30 })} disabled={done}>
+              +30s
+            </button>
+            <button
+              className={`btn btn-lg ${confirmStop ? 'btn-danger' : 'btn-ghost'}`}
+              onClick={() => {
+                if (confirmStop || done) {
+                  setConfirmStop(false);
+                  void run({ type: 'stop' });
+                } else {
+                  setConfirmStop(true);
+                  poke();
+                }
+              }}
+            >
+              <Square size={20} /> {confirmStop ? 'Tap again to stop' : done ? 'Close' : 'Stop'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
