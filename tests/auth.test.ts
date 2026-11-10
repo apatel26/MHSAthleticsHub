@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSessionToken, SESSION_TTL_SEC, sessionCookieName, verifySessionToken } from '@/lib/session-token';
+import { createSessionToken, SESSION_TTL_SEC, sessionCookieAttributes, sessionCookieName, verifySessionToken } from '@/lib/session-token';
 import { generateTempPassword, hashPassword, passwordProblem, verifyPassword } from '@/lib/password';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -49,6 +49,22 @@ describe('session tokens', () => {
     expect(sessionCookieName()).toBe('ath_session');
     vi.stubEnv('VERCEL_ENV', 'production');
     expect(sessionCookieName()).toBe('__Host-ath_session');
+  });
+
+  it('a __Host- cookie is always Secure, host-only and at "/" (so the cookie that clears it is not ignored by browsers)', () => {
+    vi.stubEnv('VERCEL_ENV', 'production');
+    // even if NODE_ENV were not "production", the __Host- prefix requires Secure or the browser drops the cookie
+    vi.stubEnv('NODE_ENV', 'development');
+    const a = sessionCookieAttributes(sessionCookieName());
+    expect(a).toMatchObject({ httpOnly: true, secure: true, sameSite: 'lax', path: '/' });
+    expect(a).not.toHaveProperty('domain');
+  });
+
+  it('the plain cookie is Secure whenever the app runs in production mode', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    expect(sessionCookieAttributes('ath_session')).toMatchObject({ httpOnly: true, secure: true, path: '/' });
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(sessionCookieAttributes('ath_session').secure).toBe(false); // local http development
   });
 });
 

@@ -1,33 +1,50 @@
 import { z } from 'zod';
 import { api, readJson } from '@/lib/http';
-import { createUser, listUsers, toPublic } from '@/lib/users';
-import { generateTempPassword, hashPassword } from '@/lib/password';
+import { createUser, listUsers, resolveCredentials, toPublic } from '@/lib/users';
 import { loginEmail, sendMail } from '@/lib/email';
 import { audit } from '@/lib/audit';
-import { emailSchema, personNameSchema, usernameSchema } from '@/lib/schemas';
+import { emailSchema, passwordOptionsSchema, personNameSchema, usernameSchema } from '@/lib/schemas';
 
-const schema = z.object({ fullName: personNameSchema, email: emailSchema, username: usernameSchema }).strict();
+const schema = z
+  .object({ fullName: personNameSchema, email: emailSchema, username: usernameSchema, credentials: passwordOptionsSchema })
+  .strict();
 
 export const GET = api({ auth: 'user' }, async () => {
   return { users: await listUsers() };
 });
 
-// Every signed-in person is a full admin, so anyone can add a coach. The new person gets a temporary
-// password by email and must replace it at first sign-in.
+// Every signed-in person is a full admin, so anyone can add a coach. Like JacketOps, the admin chooses how the login
+// is set up: a generated temporary password or a typed one, whether the person must change it, and whether to email it.
 export const POST = api({ auth: 'user' }, async ({ req, user }) => {
   const input = await readJson(req, schema);
-  const tempPassword = generateTempPassword();
+  const cred = await resolveCredentials(input.credentials);
   const row = await createUser({
     username: input.username,
     fullName: input.fullName,
     email: input.email,
-    passwordHash: await hashPassword(tempPassword),
-    mustChangePassword: true,
+    passwordHash: cred.hash,
+    mustChangePassword: cred.mustChange,
+    loginNote: cred.note,
   });
   const created = toPublic(row);
-  const mail = loginEmail({ name: created.fullName, username: created.username, tempPassword, reset: false });
-  const sent = await sendMail({ to: created.email, ...mail });
-  await audit({ id: user.id, username: user.username }, 'user.create', 'user', created.id, { username: created.username, emailSent: sent.ok });
-  // Only if the email could not be sent do we show the temporary password to the admin, once, so they can hand it over.
-  return { user: created, emailSent: sent.ok, ...(sent.ok ? {} : { tempPassword }) };
+
+  let emailSent = false;
+  if (input.credentials.emailLogin) {
+    const mail = loginEmail({ name: created.fullName, username: created.username, password: cred.password, mustChange: cred.mustChange, reset: false });
+    emailSent = (await sendMail({ to: created.email, ...mail })).ok;
+  }
+  await audit({ id: user.id, username: user.username }, 'user.create', 'user', created.id, {
+    username: created.username,
+    mode: input.credentials.mode,
+    mustChange: cred.mustChange,
+    emailRequested: input.credentials.emailLogin,
+    emailSent,
+  });
+  // A generated temporary password is shown to the admin once (they can hand it over), exactly like JacketOps.
+  return {
+    user: created,
+    emailRequested: input.credentials.emailLogin,
+    emailSent,
+    ...(input.credentials.mode === 'temp' ? { tempPassword: cred.password } : {}),
+  };
 });

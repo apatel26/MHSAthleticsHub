@@ -4,7 +4,8 @@ import { apiFetch, ApiClientError } from '@/components/api';
 import { playTone } from '@/components/audio';
 import { beepsBetween, IDLE_STATE, resolve, type TimerState } from '@/lib/timer/engine';
 import type { ClientCommand } from '@/lib/timer/schema';
-import type { SessionSummary } from '@/lib/team-sessions';
+import type { SessionSummary } from '@/lib/session-summary';
+import { DEFAULT_TV_SETTINGS, type TvSettings } from '@/lib/tv-settings';
 
 export type FeedMode = { kind: 'device' } | { kind: 'user'; tvId: string };
 
@@ -15,18 +16,20 @@ export interface Feed {
   state: TimerState;
   tvName: string | null;
   tvOnline: boolean | null;
+  settings: TvSettings;
 }
 
 interface StateResponse {
   serverNow: number;
   state: TimerState;
   tv?: { name: string; online?: boolean };
+  settings?: TvSettings;
 }
 
 // While a workout runs every screen polls each second so pauses and skips appear instantly. When nothing is running
 // there is no hurry, so polling slows to every 3 seconds: this keeps an always-on TV well inside hosting limits.
 const POLL_ACTIVE_MS = 1000;
-const POLL_IDLE_MS = 3000;
+const POLL_IDLE_MS = 2000;
 const POLL_HIDDEN_MS = 5000;
 const OFFLINE_AFTER_FAILURES = 3;
 
@@ -40,7 +43,7 @@ export function useTvFeed(mode: FeedMode) {
   const stateUrl = tvId ? `/api/tvs/${tvId}/state` : '/api/tv/state';
   const commandUrl = tvId ? `/api/tvs/${tvId}/command` : '/api/tv/command';
 
-  const [feed, setFeed] = useState<Feed>({ status: 'loading', offline: false, state: IDLE_STATE, tvName: null, tvOnline: null });
+  const [feed, setFeed] = useState<Feed>({ status: 'loading', offline: false, state: IDLE_STATE, tvName: null, tvOnline: null, settings: DEFAULT_TV_SETTINGS });
   const offset = useRef(0); // serverNow - clientNow, in ms
   const bestRtt = useRef(5000);
   const failures = useRef(0);
@@ -62,10 +65,11 @@ export function useTvFeed(mode: FeedMode) {
     setFeed(prev => {
       const tvName = resp.tv?.name ?? prev.tvName;
       const tvOnline = resp.tv?.online ?? null;
+      const settings = resp.settings ?? prev.settings;
       const same =
         prev.status === 'ready' && !prev.offline && prev.state.version === resp.state.version &&
-        prev.tvName === tvName && prev.tvOnline === tvOnline;
-      return same ? prev : { status: 'ready', offline: false, state: resp.state, tvName, tvOnline };
+        prev.tvName === tvName && prev.tvOnline === tvOnline && JSON.stringify(prev.settings) === JSON.stringify(settings);
+      return same ? prev : { status: 'ready', offline: false, state: resp.state, tvName, tvOnline, settings };
     });
   }, []);
 
@@ -130,7 +134,7 @@ export function useTvFeed(mode: FeedMode) {
 export interface TvInfo {
   today: string;
   sessions: SessionSummary[];
-  messages: { kind: 'quote' | 'message'; text: string; author: string }[];
+  messages: { id: string; kind: 'quote' | 'message'; text: string; author: string }[];
 }
 
 /** Today's sessions and rotating messages for the TV's idle screen (changes rarely, so polled every 30s). */
@@ -170,10 +174,12 @@ export function useTick(ms = 100): void {
  * Plays the 10-second beep, a tick on each of the last five seconds, and a long tone when a step ends.
  * Runs on its own 50ms timer (not React renders) so beeps land on the second even if rendering is busy.
  */
-export function useBeeps(state: TimerState, serverNow: () => number, enabled: boolean): void {
+export function useBeeps(state: TimerState, serverNow: () => number, enabled: boolean, sound: TvSettings['sound'] = DEFAULT_TV_SETTINGS.sound): void {
   const stateRef = useRef(state);
+  const soundRef = useRef(sound);
   useEffect(() => {
     stateRef.current = state; // the 50ms timer below reads the latest state without restarting
+    soundRef.current = sound;
   });
   useEffect(() => {
     if (!enabled) return;
@@ -196,10 +202,12 @@ export function useBeeps(state: TimerState, serverNow: () => number, enabled: bo
         if (cur.index === prev.index && !cur.done) {
           if (cur.remaining !== null && prev.remaining !== null) {
             const beeps = beepsBetween(s.steps[cur.index], prev.remaining, cur.remaining);
-            if (beeps.length) playTone(beeps[beeps.length - 1]);
+            const snd = soundRef.current;
+            const pick = beeps[beeps.length - 1];
+            if (pick && snd.enabled && (pick === 'ten' ? snd.tenSecond : snd.countdown)) playTone(pick, snd.volume / 100);
           }
         } else if (prev.remaining !== null && prev.remaining <= 1500) {
-          playTone('end'); // the step ran out (either moved on to the next one, or the workout finished)
+          if (soundRef.current.enabled && soundRef.current.endTone) playTone('end', soundRef.current.volume / 100); // the step ran out (either moved on to the next one, or the workout finished)
         }
       }
       prev = cur;

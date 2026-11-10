@@ -1,14 +1,13 @@
 'use client';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, Plus, Repeat, Trash2 } from 'lucide-react';
 import { uid } from '@/components/api';
-import { expandPlan, formatTotal, totalSeconds, type BlockKind, type BlockNode, type GroupNode, type PlanNode } from '@/lib/timer/engine';
+import { expandPlan, formatTotal, inferKind, totalSeconds, type BlockKind, type BlockNode, type ExerciseItem, type GroupNode, type PlanNode, type Side } from '@/lib/timer/engine';
 
-const KINDS: { value: BlockKind; label: string }[] = [
-  { value: 'prep', label: 'Get ready' },
-  { value: 'work', label: 'Work' },
-  { value: 'rest', label: 'Rest' },
-  { value: 'other', label: 'Other' },
+const SIDES: { value: Side; label: string }[] = [
+  { value: 'both', label: 'N/A (both sides)' },
+  { value: 'left', label: 'Left side' },
+  { value: 'right', label: 'Right side' },
 ];
 const COLOR: Record<BlockKind, string> = {
   prep: 'var(--phase-prep)',
@@ -37,7 +36,17 @@ export function formatDuration(seconds: number): string {
 }
 
 export function newBlock(kind: BlockKind = 'work'): BlockNode {
-  return { type: 'block', id: uid(), label: '', kind, seconds: kind === 'rest' ? 30 : 40, exercise: '', reps: '', notes: '' };
+  return { type: 'block', id: uid(), label: kind === 'rest' ? 'Rest' : '', kind, seconds: kind === 'rest' ? 30 : 40, exercises: kind === 'rest' ? [] : [{ name: '', reps: '', side: 'both' }], notes: '' };
+}
+
+/** Plans saved before blocks could hold several exercises stored one `exercise`/`reps`; convert them for editing. */
+export function normalizePlan(nodes: PlanNode[]): PlanNode[] {
+  return nodes.map(n => {
+    if (n.type === 'group') return { ...n, children: normalizePlan(n.children) };
+    if (n.exercises) return n;
+    const { exercise, reps, ...rest } = n;
+    return { ...rest, exercises: exercise ? [{ name: exercise, reps, side: 'both' as const }] : [] };
+  });
 }
 
 export function newGroup(): GroupNode {
@@ -52,12 +61,15 @@ export function cleanPlan(nodes: PlanNode[]): PlanNode[] {
       if (n.label?.trim()) g.label = n.label.trim();
       return g;
     }
-    const b: BlockNode = { type: 'block', id: n.id, label: n.label.trim(), kind: n.kind, seconds: n.manual ? 0 : n.seconds };
+    const label = n.label.trim();
+    // The coach names the block; its colour on the TV is worked out from that name ("Rest" -> rest colour, etc).
+    const b: BlockNode = { type: 'block', id: n.id, label, kind: inferKind(label), seconds: n.manual ? 0 : n.seconds };
     if (n.manual) b.manual = true;
-    for (const k of ['exercise', 'reps', 'notes'] as const) {
-      const v = n[k]?.trim();
-      if (v) b[k] = v;
-    }
+    const exercises: ExerciseItem[] = (n.exercises ?? [])
+      .filter(e => e.name.trim())
+      .map(e => ({ name: e.name.trim(), ...(e.reps?.trim() ? { reps: e.reps.trim() } : {}), side: e.side }));
+    if (exercises.length) b.exercises = exercises;
+    if (n.notes?.trim()) b.notes = n.notes.trim();
     return b;
   });
 }
@@ -102,6 +114,28 @@ function cloneNode(n: PlanNode): PlanNode {
 
 // ── UI ─────────────────────────────────────────────────────────────────────
 
+/** Lets you clear the box and type a new number; it only snaps back to the last valid value when you leave it. */
+function RepeatInput({ value, onCommit }: { value: number; onCommit: (n: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null); // null = show the real value
+  return (
+    <input
+      className="input !w-16 text-center"
+      type="number"
+      min={1}
+      max={99}
+      value={draft ?? String(value)}
+      aria-label="Times to repeat"
+      onChange={e => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const n = Math.trunc(Number(raw));
+        if (raw !== '' && Number.isFinite(n) && n >= 1 && n <= 99) onCommit(n);
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  );
+}
+
 function DurationInput({ seconds, onCommit, label }: { seconds: number; onCommit: (s: number) => void; label: string }) {
   return (
     <input
@@ -118,6 +152,33 @@ function DurationInput({ seconds, onCommit, label }: { seconds: number; onCommit
       }}
       onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
     />
+  );
+}
+
+function ExerciseList({ items, onChange }: { items: ExerciseItem[]; onChange: (items: ExerciseItem[]) => void }) {
+  const upd = (i: number, patch: Partial<ExerciseItem>) => onChange(items.map((x, idx) => (idx === i ? { ...x, ...patch } : x)));
+  return (
+    <div className="mt-3 space-y-2">
+      {items.map((it, i) => (
+        <div key={i} className="grid gap-2 sm:grid-cols-[1fr_9rem_11rem_auto] sm:items-center">
+          <input className="input" value={it.name} placeholder="Exercise (e.g. Back Squat)" maxLength={120} aria-label="Exercise" onChange={e => upd(i, { name: e.target.value })} />
+          <input className="input" value={it.reps ?? ''} placeholder="Reps (e.g. 5 × 5)" maxLength={60} aria-label="Reps" onChange={e => upd(i, { reps: e.target.value })} />
+          <select className="input" value={it.side} aria-label="Side" onChange={e => upd(i, { side: e.target.value as Side })}>
+            {SIDES.map(s => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="btn btn-danger btn-sm !px-2" onClick={() => onChange(items.filter((_, idx) => idx !== i))} aria-label="Remove exercise">
+            <Trash2 size={14} />
+          </button>
+        </div>
+      ))}
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange([...items, { name: '', reps: '', side: 'both' }])}>
+        <Plus size={14} /> Add exercise
+      </button>
+    </div>
   );
 }
 
@@ -161,15 +222,7 @@ function NodeList({ nodes, onChange, depth }: { nodes: PlanNode[]; onChange: (n:
                 <div className="flex flex-wrap items-center gap-2">
                   <Repeat size={16} className="text-accent" />
                   <span className="text-sm font-semibold">Repeat</span>
-                  <input
-                    className="input !w-16 text-center"
-                    type="number"
-                    min={1}
-                    max={99}
-                    value={node.repeat}
-                    aria-label="Times to repeat"
-                    onChange={e => onChange(replaceAt(nodes, i, { ...node, repeat: Math.max(1, Math.min(99, Math.trunc(Number(e.target.value)) || 1)) }))}
-                  />
+                  <RepeatInput value={node.repeat} onCommit={n => onChange(replaceAt(nodes, i, { ...node, repeat: n }))} />
                   <span className="text-sm font-semibold">times</span>
                   <input
                     className="input !w-40"
@@ -201,16 +254,9 @@ function NodeList({ nodes, onChange, depth }: { nodes: PlanNode[]; onChange: (n:
 
         const set = (patch: Partial<BlockNode>) => onChange(replaceAt(nodes, i, { ...node, ...patch }));
         return (
-          <div key={node.id} className="rounded-xl border border-line bg-bg p-3" style={{ borderLeft: `4px solid ${COLOR[node.kind]}` }}>
-            <div className="grid gap-2 sm:grid-cols-[7.5rem_1fr_6rem_auto] sm:items-center">
-              <select className="input" value={node.kind} aria-label="Block type" onChange={e => set({ kind: e.target.value as BlockKind })}>
-                {KINDS.map(k => (
-                  <option key={k.value} value={k.value}>
-                    {k.label}
-                  </option>
-                ))}
-              </select>
-              <input className="input" value={node.label} placeholder="Label (optional, e.g. Set 1)" maxLength={80} aria-label="Label" onChange={e => set({ label: e.target.value })} />
+          <div key={node.id} className="rounded-xl border border-line bg-bg p-3" style={{ borderLeft: `4px solid ${COLOR[inferKind(node.label)]}` }}>
+            <div className="grid gap-2 sm:grid-cols-[1fr_6rem_auto] sm:items-center">
+              <input className="input" value={node.label} placeholder="Name this block (e.g. Get ready, Station 1, Rest)" maxLength={80} aria-label="Label" onChange={e => set({ label: e.target.value })} />
               {node.manual ? (
                 <div className="text-center text-xs text-ink-3">untimed</div>
               ) : (
@@ -218,10 +264,7 @@ function NodeList({ nodes, onChange, depth }: { nodes: PlanNode[]; onChange: (n:
               )}
               {tools}
             </div>
-            <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_10rem]">
-              <input className="input" value={node.exercise ?? ''} placeholder="Exercise shown on the TV (e.g. Back Squat)" maxLength={120} aria-label="Exercise" onChange={e => set({ exercise: e.target.value })} />
-              <input className="input" value={node.reps ?? ''} placeholder="Reps (e.g. 5 × 5)" maxLength={60} aria-label="Reps" onChange={e => set({ reps: e.target.value })} />
-            </div>
+            <ExerciseList items={node.exercises ?? []} onChange={exercises => set({ exercises })} />
             <input className="input mt-2" value={node.notes ?? ''} placeholder="Notes for athletes (optional)" maxLength={300} aria-label="Notes" onChange={e => set({ notes: e.target.value })} />
             <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-ink-2">
               <input type="checkbox" checked={!!node.manual} onChange={e => set({ manual: e.target.checked, seconds: e.target.checked ? 0 : node.seconds || 40 })} />

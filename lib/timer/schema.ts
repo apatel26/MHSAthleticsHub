@@ -11,8 +11,19 @@ const blockSchema = z
     kind: z.enum(['prep', 'work', 'rest', 'other']),
     seconds: z.number().int().min(0).max(21600),
     manual: z.boolean().optional(),
-    exercise: text(120).optional(),
-    reps: text(60).optional(),
+    exercises: z
+      .array(
+        z
+          .object({
+            name: text(120).min(1),
+            reps: text(60).optional(),
+            notes: text(300).optional(),
+            side: z.enum(['both', 'left', 'right']),
+          })
+          .strict(),
+      )
+      .max(12)
+      .optional(),
     notes: text(300).optional(),
   })
   .strict()

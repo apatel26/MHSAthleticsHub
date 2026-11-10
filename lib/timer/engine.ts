@@ -9,6 +9,27 @@
 
 export type BlockKind = 'prep' | 'work' | 'rest' | 'other';
 
+/** Which side of the weight room an exercise belongs to. 'both' (shown as N/A in the editor) applies to both sides. */
+export type Side = 'both' | 'left' | 'right';
+
+export interface ExerciseItem {
+  name: string;
+  reps?: string;
+  notes?: string;
+  side: Side;
+}
+
+/**
+ * Coaches name a block instead of choosing a type, so the colour on the TV is inferred from the name:
+ * "Rest", "Break"... -> rest, "Get ready", "Warm up"... -> prep, everything else -> work.
+ */
+export function inferKind(label: string): BlockKind {
+  const l = label.toLowerCase();
+  if (/\b(rest|break|recover|recovery|water|transition|switch)\b/.test(l)) return 'rest';
+  if (/\b(get ?ready|ready|prep|warm ?-?up|set ?up|stretch|cool ?-?down)\b/.test(l)) return 'prep';
+  return 'work';
+}
+
 export interface BlockNode {
   type: 'block';
   id: string;
@@ -18,6 +39,9 @@ export interface BlockNode {
   seconds: number;
   /** Untimed block: counts up until a coach taps Next. */
   manual?: boolean;
+  /** Several exercises can run in one block, each for a side (or both). */
+  exercises?: ExerciseItem[];
+  /** Older plans stored a single exercise; still read, converted on load. */
   exercise?: string;
   reps?: string;
   notes?: string;
@@ -45,8 +69,7 @@ export interface Step {
   kind: BlockKind;
   seconds: number;
   manual: boolean;
-  exercise?: string;
-  reps?: string;
+  exercises: ExerciseItem[];
   notes?: string;
   /** Outermost group first. Only groups that repeat more than once appear here. */
   rounds: RoundInfo[];
@@ -66,8 +89,7 @@ export function expandPlan(nodes: PlanNode[]): Step[] {
           kind: n.kind,
           seconds: n.manual ? 0 : n.seconds,
           manual: !!n.manual,
-          exercise: n.exercise,
-          reps: n.reps,
+          exercises: n.exercises ?? (n.exercise ? [{ name: n.exercise, reps: n.reps, side: 'both' as const }] : []),
           notes: n.notes,
           rounds,
         });

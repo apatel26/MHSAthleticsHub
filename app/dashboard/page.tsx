@@ -7,6 +7,7 @@ import { listTvs } from '@/lib/tv';
 import { APP_TZ, formatYmdLong, ymdInTz } from '@/lib/time';
 import { PageHeader, EmptyState } from '@/components/ui';
 import { SessionCard } from '@/components/SessionCard';
+import { LiveTvList } from '@/components/LiveTvList';
 
 export const metadata: Metadata = { title: 'Today' };
 
@@ -74,17 +75,7 @@ export default async function TodayPage() {
             }
           />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {tvs.map(t => (
-              <Link key={t.id} href={`/dashboard/control?tv=${t.id}`} className="card flex items-center justify-between gap-3 p-4 transition hover:border-accent">
-                <span className="flex items-center gap-3">
-                  <Tv size={20} className="text-accent" />
-                  <span className="font-semibold">{t.name}</span>
-                </span>
-                {!t.paired ? <span className="chip">Waiting for PIN</span> : t.online ? <span className="chip chip-success">Online</span> : <span className="chip chip-danger">Offline</span>}
-              </Link>
-            ))}
-          </div>
+          <LiveTvList initial={tvOptions} />
         )}
       </section>
     </>

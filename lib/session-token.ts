@@ -16,6 +16,19 @@ export function sessionCookieName(): string {
   return process.env.VERCEL_ENV === 'production' ? '__Host-ath_session' : 'ath_session';
 }
 
+/**
+ * Attributes of the session cookie. The cookie that CLEARS it (sign out) must carry exactly the same ones: browsers ignore a
+ * `__Host-` cookie that is not Secure, so a bare "delete" is thrown away and the person silently stays signed in.
+ */
+export function sessionCookieAttributes(name: string = sessionCookieName()) {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production' || name.startsWith('__Host-'),
+    sameSite: 'lax' as const,
+    path: '/',
+  };
+}
+
 function secret(): string {
   const s = process.env.SESSION_SECRET;
   if (!s || !/^[0-9a-fA-F]{64}$/.test(s)) throw new Error('SESSION_SECRET must be 64 hex characters');

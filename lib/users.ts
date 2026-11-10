@@ -2,8 +2,35 @@ import 'server-only';
 import { db, must } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { blindIndex, decrypt, encrypt } from '@/lib/crypto';
+import { generateTempPassword, hashPassword, passwordProblem } from '@/lib/password';
+import type { PasswordOptions } from '@/lib/schemas';
+
+export interface ResolvedCredentials {
+  /** Plain password: only ever used to email it or show it once. Never stored. */
+  password: string;
+  hash: string;
+  mustChange: boolean;
+  note: string | null;
+}
+
+/** Turn the admin's choices into a hash, the forced-change flag and the optional first-login note. */
+export async function resolveCredentials(opts: PasswordOptions): Promise<ResolvedCredentials> {
+  let password: string;
+  let mustChange: boolean;
+  if (opts.mode === 'temp') {
+    password = generateTempPassword();
+    mustChange = true; // a temporary password always has to be replaced
+  } else {
+    password = opts.password ?? '';
+    const problem = passwordProblem(password);
+    if (problem) throw new ApiError(400, problem, 'WEAK_PASSWORD');
+    mustChange = opts.requireChange;
+  }
+  return { password, hash: await hashPassword(password), mustChange, note: mustChange && opts.note ? opts.note : null };
+}
 
 export const USER_AAD = {
+  note: 'ath_users.login_note',
   username: 'ath_users.username',
   fullName: 'ath_users.full_name',
   email: 'ath_users.email',
@@ -94,6 +121,7 @@ export async function createUser(input: {
   email: string;
   passwordHash: string;
   mustChangePassword: boolean;
+  loginNote?: string | null;
 }): Promise<UserRow> {
   const username = normalizeUsername(input.username);
   const email = normalizeEmail(input.email);
@@ -107,6 +135,7 @@ export async function createUser(input: {
       email_idx: blindIndex(email, 'email'),
       password_hash: input.passwordHash,
       must_change_password: input.mustChangePassword,
+      ...(input.loginNote ? { login_note_enc: encrypt(input.loginNote, USER_AAD.note) } : {}),
     })
     .select(USER_SELECT)
     .single();
@@ -119,12 +148,17 @@ export async function createUser(input: {
 }
 
 /** Changing the password or deactivating bumps session_version, which signs the person out everywhere. */
-export async function setPassword(id: string, passwordHash: string, mustChangePassword: boolean): Promise<UserRow> {
+export async function setPassword(id: string, passwordHash: string, mustChangePassword: boolean, loginNote: string | null = null): Promise<UserRow> {
   const current = await findById(id);
   if (!current) throw new ApiError(404, 'User not found');
   const res = await db()
     .from('ath_users')
-    .update({ password_hash: passwordHash, must_change_password: mustChangePassword, session_version: current.session_version + 1 })
+    .update({
+      password_hash: passwordHash,
+      must_change_password: mustChangePassword,
+      session_version: current.session_version + 1,
+      login_note_enc: loginNote ? encrypt(loginNote, USER_AAD.note) : null, // a new password replaces any old note
+    })
     .eq('id', id)
     .select(USER_SELECT)
     .single();
@@ -157,6 +191,13 @@ export async function updateProfile(
     throw new Error('Database error: update user');
   }
   return res.data as UserRow;
+}
+
+/** The note an admin left for this person, shown on their first-login "choose a password" screen. */
+export async function getLoginNote(id: string): Promise<string | null> {
+  const res = await db().from('ath_users').select('login_note_enc').eq('id', id).maybeSingle();
+  const row = must(res, 'get login note') as { login_note_enc: string | null } | null;
+  return row?.login_note_enc ? decrypt(row.login_note_enc, USER_AAD.note) : null;
 }
 
 export async function recordLogin(id: string): Promise<void> {

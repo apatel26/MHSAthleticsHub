@@ -7,7 +7,7 @@ export interface TvInfoPayload {
   serverNow: number;
   today: string;
   sessions: SessionSummary[];
-  messages: { kind: 'quote' | 'message'; text: string; author: string }[];
+  messages: { id: string; kind: 'quote' | 'message'; text: string; author: string }[];
 }
 
 /** What a TV (or a phone remote) needs besides live timer state: today's sessions and the rotating messages. */
@@ -18,6 +18,6 @@ export async function buildTvInfo(): Promise<TvInfoPayload> {
     serverNow: Date.now(),
     today,
     sessions: sessions.map(summarize),
-    messages: messages.map(m => ({ kind: m.kind, text: m.text, author: m.author })),
+    messages: messages.map(m => ({ id: m.id, kind: m.kind, text: m.text, author: m.author })),
   };
 }

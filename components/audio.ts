@@ -50,17 +50,18 @@ function beep(c: AudioContext, start: number, freq: number, duration: number, vo
   osc.stop(start + duration + 0.02);
 }
 
-export function playTone(kind: Tone): void {
+export function playTone(kind: Tone, volume = 1): void {
   const c = getCtx();
   if (!c || c.state !== 'running') return;
   const t = c.currentTime + 0.01;
+  const v = Math.max(0.0001, Math.min(1, volume));
   if (kind === 'tick') {
-    beep(c, t, 880, 0.14, 0.7);
+    beep(c, t, 880, 0.14, 0.7 * v);
   } else if (kind === 'ten') {
     // Two lower beeps so the 10-second warning sounds different from the final countdown.
-    beep(c, t, 587, 0.16, 0.7);
-    beep(c, t + 0.24, 587, 0.16, 0.7);
+    beep(c, t, 587, 0.16, 0.7 * v);
+    beep(c, t + 0.24, 587, 0.16, 0.7 * v);
   } else {
-    beep(c, t, 1175, 1.0, 0.8);
+    beep(c, t, 1175, 1.0, 0.8 * v);
   }
 }

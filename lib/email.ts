@@ -80,18 +80,22 @@ const credBox = (rows: [string, string][]) =>
     .map(([k, v]) => `<tr><td style="padding:10px 16px;color:#8a8266;font-size:13px;width:38%;">${esc(k)}</td><td style="padding:10px 16px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:16px;color:#f5f5f5;">${esc(v)}</td></tr>`)
     .join('')}</table>`;
 
-export function loginEmail(opts: { name: string; username: string; tempPassword: string; reset: boolean }) {
+export function loginEmail(opts: { name: string; username: string; password: string; mustChange: boolean; reset: boolean }) {
   const url = `${appUrl()}/login`;
   const subject = opts.reset ? 'Your MHS Athletics Hub password was reset' : 'Your MHS Athletics Hub login';
   const intro = opts.reset
-    ? 'An administrator reset your password. Use the temporary password below; you will choose a new one when you sign in.'
-    : 'An account was created for you. Sign in with the details below; you will choose your own password the first time.';
+    ? opts.mustChange
+      ? 'An administrator reset your password. Use the temporary password below; you will choose a new one when you sign in.'
+      : 'An administrator reset your password. Sign in with the details below.'
+    : opts.mustChange
+      ? 'An account was created for you. Sign in with the details below; you will choose your own password the first time.'
+      : 'An account was created for you. Sign in with the details below.';
   const html = layout(
     opts.reset ? 'Password reset' : `Welcome, ${opts.name.split(' ')[0] || opts.name}`,
-    p(esc(intro)) + credBox([['Username', opts.username], ['Temporary password', opts.tempPassword]]) + button(url, 'Sign in') +
+    p(esc(intro)) + credBox([['Username', opts.username], [opts.mustChange ? 'Temporary password' : 'Password', opts.password]]) + button(url, 'Sign in') +
       p('For your security, delete this email after you have changed your password. If you did not expect it, tell an administrator.'),
   );
-  const text = `${intro}\n\nUsername: ${opts.username}\nTemporary password: ${opts.tempPassword}\n\nSign in: ${url}\n\nDelete this email after you have changed your password.`;
+  const text = `${intro}\n\nUsername: ${opts.username}\n${opts.mustChange ? 'Temporary password' : 'Password'}: ${opts.password}\n\nSign in: ${url}\n\nDelete this email after you have changed your password.`;
   return { subject, html, text };
 }
 
@@ -104,7 +108,7 @@ export function digestEmail(opts: { name: string; date: string; sessions: Sessio
       const when = s.startTime ? formatTime(s.startTime) : 'Time TBD';
       const items = s.exercises.length
         ? `<ul style="margin:8px 0 0;padding-left:18px;color:#d6d0b8;font-size:15px;line-height:1.6;">${s.exercises
-            .map(e => `<li>${esc(e.exercise)}${e.reps ? ` <span style="color:${GOLD};">${esc(e.reps)}</span>` : ''}</li>`)
+            .map(e => `<li>${esc(e.exercise)}${e.reps ? ` <span style="color:${GOLD};">${esc(e.reps)}</span>` : ''}${e.side === 'both' ? '' : ` <span style="color:#8a8266;">(${e.side === 'left' ? 'Left side' : 'Right side'})</span>`}</li>`)
             .join('')}</ul>`
         : '';
       const notes = s.notes ? `<div style="margin-top:8px;color:#a89f7a;font-size:14px;white-space:pre-wrap;">${esc(s.notes)}</div>` : '';
@@ -119,7 +123,7 @@ export function digestEmail(opts: { name: string; date: string; sessions: Sessio
   const text =
     `Workouts for ${long}\n\n` +
     opts.sessions
-      .map(s => `${s.startTime ? formatTime(s.startTime) : 'Time TBD'} - ${s.team}: ${s.title}\n${s.exercises.map(e => `  - ${e.exercise}${e.reps ? ` (${e.reps})` : ''}`).join('\n')}${s.notes ? `\n  Notes: ${s.notes}` : ''}`)
+      .map(s => `${s.startTime ? formatTime(s.startTime) : 'Time TBD'} - ${s.team}: ${s.title}\n${s.exercises.map(e => `  - ${e.exercise}${e.reps ? ` (${e.reps})` : ''}${e.side === 'both' ? '' : e.side === 'left' ? ' [Left side]' : ' [Right side]'}`).join('\n')}${s.notes ? `\n  Notes: ${s.notes}` : ''}`)
       .join('\n\n') +
     `\n\nOpen the Hub: ${url}`;
   return { subject, html, text };

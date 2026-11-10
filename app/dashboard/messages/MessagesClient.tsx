@@ -75,7 +75,7 @@ export function MessagesClient({ initial }: { initial: Message[] }) {
       {messages.length === 0 ? (
         <EmptyState
           title="Nothing here yet"
-          body="Until you add some, the TV shows a short default line. Add a motivational quote, or a message like “Meet Friday at 6”."
+          body="The TVs show no quotes until you add some. Add a motivational quote, or a message like “Meet Friday at 6”. Each TV can choose which ones it shows under TVs → Customize."
           action={
             <button className="btn btn-primary" onClick={() => setDraft({ id: null, kind: 'quote', text: '', author: '' })}>
               <Plus size={16} /> Add the first one

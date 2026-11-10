@@ -3,10 +3,13 @@
 Weight room timers, daily workouts and schedules for the MHS athletics department.
 
 - **Coaches** sign in with a username and password. Each team's workout for the day is entered as a list of timer
-  blocks (time, exercise, reps). Everything is encrypted in the database.
-- **The gym TV** is a paired screen (like a kiosk). It shows a huge countdown, the exercise and reps in large type,
-  what is next, and beeps at 10 seconds and on each of the last 5 seconds. When nothing is running it shows the clock,
-  coach-set quotes and today's workouts.
+  blocks. A block has a name you type (Get ready, Station 1, Rest...), a length, and any number of exercises with reps.
+  Each exercise is for the **left side**, the **right side**, or **N/A (both sides)**. Everything is encrypted in the
+  database.
+- **The gym TV** is a paired screen (like a kiosk). It shows a huge countdown, the exercises and reps in large type
+  (side by side when the two sides do different work), what is next, and beeps at 10 seconds and on each of the last 5
+  seconds. When nothing is running it shows the clock, today's workouts and the quotes you picked for that TV.
+  Every TV has its own settings (see "TV settings").
 - **Phones** control the same timer (start, pause, skip, +/-30s). The TV can also be controlled from the TV itself.
 - **Email** (Resend): new people get their login details, and each morning opted-in coaches get that day's workouts.
 
@@ -26,13 +29,17 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 
 **Sync model.** The server stores each TV's timer as an anchor (which block, and when it began on the *server* clock).
 Every screen works out the exact position from that, so phones and the TV never drift. Screens poll every second while a
-workout runs and every 3 seconds when idle (this keeps an always-on TV inside hosting limits).
+workout runs and every 2 seconds when idle (5 seconds while the tab is hidden). Each TV also reports in every 5 seconds
+and counts as offline after 15 seconds of silence; the TVs page and the Today page refresh every 3 seconds.
 
 ## Sign-in model
 
 - Everyone signs in with **username + password**. Email is only used for notifications.
 - Every person is a full admin. They can add people, reset passwords and manage everything.
-- New people get a temporary password by email and **must choose their own** at first sign-in.
+- When adding a person (or resetting a password) you choose: **issue a temporary password** (generated for you) or **type a
+  custom one**; whether they **must choose their own** at first sign-in; an optional **note** shown on that screen; and
+  whether to **email them the login and password**. The password is shown once on screen either way.
+- Anyone can change their own name and notification email under **Settings**.
 - A TV is paired once with a one-time 8-digit PIN (valid 24 hours). After that it stays connected; it never signs out.
   Anyone at the TV can control that TV's timer (by design); nothing else.
 
@@ -91,11 +98,14 @@ Generate a secret with `openssl rand -hex 32`.
 npm test                 # unit tests: timer engine, encryption, sessions, passwords
 npm run typecheck && npm run lint && npm run build
 RESEND_API_KEY= npm run dev -- -p 3100     # terminal 1 (email off so no real mail is sent)
-npm run test:e2e                           # terminal 2: 144 checks against the preview database, cleans up after itself
+npm run test:e2e                           # terminal 2: 166 checks against the preview database, cleans up after itself
+npx playwright install chromium            # once
+npm run test:browser                       # real browser: typing in every box, editor, TV screen, full screen, sign out
 ```
 
 The end-to-end test drives the real app (sign-in, forced password change, people, workouts, TV pairing, timer commands,
-concurrency, encryption at rest, rate limits, CSRF) and refuses to run against production.
+concurrency, encryption at rest, rate limits, CSRF) and refuses to run against production. The browser test types with
+real key presses (set `ENGINE=webkit` to use Safari's engine) and also refuses to run against production.
 
 ## Security notes
 
@@ -111,9 +121,25 @@ concurrency, encryption at rest, rate limits, CSRF) and refuses to run against p
 - Encrypted columns (`*_enc`) bind the column name into the ciphertext, so values cannot be swapped between columns.
   Missing or wrong keys cause an error, never a silent fallback to plaintext.
 
+## TV settings
+
+On the **TVs** page, press **Customize** on a TV. Settings are saved (encrypted) per TV and apply within a couple of
+seconds:
+
+- **Side**: show both sides side by side, or only the left or right side (and rename them, e.g. "North wall").
+- **Layout, text size, background** and **colors** (accent, work, rest, get ready).
+- **What shows on the timer**: team, title, set/round counters, progress bar, up next, notes, block count, clock.
+- **Last seconds**: when the timer turns red and whether it pulses.
+- **Sound**: on/off, the 10-second beep, the last-5-seconds ticks, the end tone, volume.
+- **Idle screen**: clock (12/24 hour), date, logo, today's workouts, and **quotes**. Quotes are only the ones you add under
+  **Quotes** and tick for that TV; there is no built-in quote.
+- **Controls**: whether the TV itself can start/pause/skip, how fast its control bar hides, the **Full screen** button,
+  and keeping the screen awake.
+
 ## Gym TV notes (ChromeOS)
 
-- Open `https://<your-domain>/tv` in Chrome, pair it once, then press **F** for full screen.
+- Open `https://<your-domain>/tv` in Chrome, pair it once, then press the **Full screen** button (top right; it disappears
+  while full screen, and **Esc** leaves full screen). With TV controls turned on, the **F** key does the same.
 - Browsers keep sound locked until someone presses a key or clicks once after the page loads. For an unattended TV, IT can
   allow autoplay for the site with the Chrome policy `AutoplayAllowlist`.
 - The screen is kept awake while the page is open (Chrome 84+). If the TV still sleeps, change the device's power settings.
@@ -121,8 +147,8 @@ concurrency, encryption at rest, rate limits, CSRF) and refuses to run against p
 
 ## Hosting limits to know about
 
-- Vercel **Hobby** includes 1,000,000 function calls a month. One always-on TV uses roughly 400,000; running timers and
-  phones add more. If you add more screens, move to the Pro plan.
+- Vercel **Hobby** includes 1,000,000 function calls a month. The faster refresh means one TV that is on 12 hours a day uses
+  roughly 650,000 while idle, and running timers and phones add more. With several screens, move to the Pro plan.
 - Supabase **free** projects pause after about a week without activity and have no automatic backups. Use a paid plan
   for production.
 

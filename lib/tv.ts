@@ -7,12 +7,13 @@ import { applyCommand, expandPlan, IDLE_STATE, type Command, type TimerState } f
 import type { ClientCommand } from '@/lib/timer/schema';
 import { getSession } from '@/lib/team-sessions';
 import { assertNotLimited, clearFailures, recordAttempt } from '@/lib/rate-limit';
+import { DEFAULT_TV_SETTINGS, mergeSettings, type TvSettings } from '@/lib/tv-settings';
 
 const AAD = { name: 'ath_tvs.name', state: 'ath_tvs.state' } as const;
 
 /** A TV that has reported in within this window counts as online (it phones home about every 15s). */
-export const ONLINE_WINDOW_MS = 45_000;
-const HEARTBEAT_EVERY_MS = 15_000;
+export const ONLINE_WINDOW_MS = 15_000;
+const HEARTBEAT_EVERY_MS = 5_000;
 export const PIN_TTL_MS = 24 * 60 * 60 * 1000;
 /** Chrome caps cookie lifetime at 400 days, so the cookie is refreshed on every heartbeat to never lapse. */
 export const TV_COOKIE_MAX_AGE_SEC = 400 * 24 * 60 * 60;
@@ -43,10 +44,12 @@ export interface TvRow {
   last_seen_at: string | null;
   state_enc: string | null;
   state_version: number;
+  settings_enc: string | null;
   created_at: string;
 }
 
-const SELECT = 'id,name_enc,pair_pin_hash,pair_pin_expires_at,device_token_hash,paired_at,last_seen_at,state_enc,state_version,created_at';
+const SELECT =
+  'id,name_enc,pair_pin_hash,pair_pin_expires_at,device_token_hash,paired_at,last_seen_at,state_enc,state_version,settings_enc,created_at';
 
 export interface TvInfo {
   id: string;
@@ -192,6 +195,29 @@ export async function authenticateDevice(cookieValue: string | undefined | null)
   const row = await getRow(id);
   if (!row || !row.device_token_hash) return null;
   return safeEqualHex(sha256Hex(token), row.device_token_hash) ? row : null;
+}
+
+const SETTINGS_AAD = 'ath_tvs.settings';
+
+/** Display settings for a TV. A damaged value must never take a TV offline, so it falls back to the defaults. */
+export function getTvSettings(row: TvRow): TvSettings {
+  if (!row.settings_enc) return DEFAULT_TV_SETTINGS;
+  try {
+    return mergeSettings(decryptJson(row.settings_enc, SETTINGS_AAD));
+  } catch (e) {
+    console.error('[tv] could not read settings for tv', row.id, e instanceof Error ? e.message : e);
+    return DEFAULT_TV_SETTINGS;
+  }
+}
+
+export async function getTvSettingsById(id: string): Promise<TvSettings | null> {
+  const row = await getRow(id);
+  return row ? getTvSettings(row) : null;
+}
+
+export async function saveTvSettings(id: string, settings: TvSettings): Promise<void> {
+  const res = await db().from('ath_tvs').update({ settings_enc: encryptJson(settings, SETTINGS_AAD) }).eq('id', id).select('id');
+  if (!(must(res, 'save tv settings') as unknown[]).length) throw new ApiError(404, 'TV not found');
 }
 
 export function deviceCookieValue(tvId: string, token: string): string {

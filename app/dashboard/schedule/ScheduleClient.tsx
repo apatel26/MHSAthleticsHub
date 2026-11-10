@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { CalendarPlus, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, Field, Modal, PageHeader, Spinner } from '@/components/ui';
-import { PlanEditor, cleanPlan, newBlock, planProblem } from '@/components/PlanEditor';
+import { PlanEditor, cleanPlan, newBlock, normalizePlan, planProblem } from '@/components/PlanEditor';
 import { SessionCard } from '@/components/SessionCard';
 import type { TvOption } from '@/components/StartOnTv';
 import { addDaysYmd, formatYmdLong, isYmd, startOfWeekYmd } from '@/lib/time';
@@ -30,7 +30,7 @@ const fromSession = (s: TeamSession, asCopy: boolean): EditorState => ({
   team: s.team,
   title: asCopy ? `${s.title} (copy)` : s.title,
   notes: s.notes,
-  plan: s.plan,
+  plan: normalizePlan(s.plan),
 });
 
 function dayParts(ymd: string): { dow: string; day: number } {

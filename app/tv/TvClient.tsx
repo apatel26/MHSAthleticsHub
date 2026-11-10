@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { toast } from 'sonner';
-import { Maximize, Minimize, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2, WifiOff } from 'lucide-react';
+import { Maximize, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2, WifiOff } from 'lucide-react';
 import { audioRunning, playTone, unlockAudio } from '@/components/audio';
 import { errorMessage } from '@/components/api';
 import { useBeeps, useTick, useTvFeed, useTvInfo } from '@/components/useTvFeed';
@@ -11,11 +11,10 @@ import { IdleScreen, PairScreen } from '@/components/tv/TvScreens';
 import { resolve } from '@/lib/timer/engine';
 import type { ClientCommand } from '@/lib/timer/schema';
 
-const CONTROLS_HIDE_MS = 6000;
-
 export function TvClient() {
   const { feed, serverNow, send, refresh } = useTvFeed({ kind: 'device' });
   const paired = feed.status === 'ready';
+  const settings = feed.settings;
   const info = useTvInfo(paired);
   useTick(100);
 
@@ -30,7 +29,7 @@ export function TvClient() {
   const running = state.status === 'running';
   const showingTimer = state.status !== 'idle';
   // playTone() itself does nothing while the browser still has audio locked, so beeps can stay enabled.
-  useBeeps(state, serverNow, paired);
+  useBeeps(state, serverNow, paired, settings.sound);
 
   // Browsers keep audio locked until a key press or click. The first one unlocks it for good.
   useEffect(() => {
@@ -64,7 +63,7 @@ export function TvClient() {
     let cancelled = false;
     const acquire = async () => {
       try {
-        if (cancelled || document.hidden || !('wakeLock' in navigator)) return;
+        if (cancelled || document.hidden || !settings.keepAwake || !('wakeLock' in navigator)) return;
         lock = await (navigator as Navigator & { wakeLock: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } }).wakeLock.request('screen');
       } catch {
         /* denied or unsupported: the TV simply may dim, which is a device setting */
@@ -78,7 +77,7 @@ export function TvClient() {
       document.removeEventListener('visibilitychange', onVisible);
       void lock?.release().catch(() => undefined);
     };
-  }, []);
+  }, [settings.keepAwake]);
 
   useEffect(() => {
     const onChange = () => setFullscreen(!!document.fullscreenElement);
@@ -122,8 +121,8 @@ export function TvClient() {
     hideTimer.current = setTimeout(() => {
       setControlsVisible(false);
       setConfirmStop(false);
-    }, CONTROLS_HIDE_MS);
-  }, []);
+    }, settings.controls.hideAfterSeconds * 1000);
+  }, [settings.controls.hideAfterSeconds]);
 
   useEffect(() => () => hideTimer.current && clearTimeout(hideTimer.current), []);
 
@@ -134,13 +133,13 @@ export function TvClient() {
       if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return;
       poke();
       const idle = state.status === 'idle';
-      if (idle && /^[1-9]$/.test(e.key)) {
+      if (idle && settings.controls.allowOnTv && /^[1-9]$/.test(e.key)) {
         const s = info?.sessions[Number(e.key) - 1];
         if (s) void start(s.id);
         return;
       }
       if (e.key === 'f' || e.key === 'F') return toggleFullscreen();
-      if (idle) return;
+      if (idle || !settings.controls.allowOnTv) return;
       if (e.key === ' ' || e.key === 'k') {
         e.preventDefault();
         void run({ type: state.status === 'paused' ? 'resume' : 'pause' });
@@ -152,7 +151,7 @@ export function TvClient() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paired, state.status, info, run, start, poke, toggleFullscreen]);
+  }, [paired, state.status, info, run, start, poke, toggleFullscreen, settings.controls.allowOnTv]);
 
   if (feed.status === 'loading') {
     return (
@@ -174,25 +173,18 @@ export function TvClient() {
   const pos = resolve(state, now);
   const done = !!pos?.done;
 
-  const status = (
-    <div className="flex items-center gap-2">
-      {feed.offline ? (
-        <span className="chip chip-danger" title="Cannot reach the server. The timer keeps running.">
-          <WifiOff size={14} /> Offline
-        </span>
-      ) : null}
-      <button className="btn btn-ghost btn-sm" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}>
-        {fullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
-      </button>
-    </div>
-  );
+  const status = feed.offline ? (
+    <span className="chip chip-danger" title="Cannot reach the server. The timer keeps running.">
+      <WifiOff size={14} /> Offline
+    </span>
+  ) : null;
 
   return (
     <div onPointerMove={poke} onPointerDown={poke} className="relative">
       {showingTimer ? (
-        <TimerView state={state} now={now} rightSlot={controlsVisible || feed.offline ? status : null} />
+        <TimerView state={state} now={now} settings={settings} rightSlot={status} />
       ) : (
-        <IdleScreen info={info} now={now} onStart={start} starting={starting} />
+        <IdleScreen info={info} now={now} onStart={start} starting={starting} settings={settings} canStart={settings.controls.allowOnTv} />
       )}
 
       {!soundOn ? (
@@ -201,7 +193,18 @@ export function TvClient() {
         </div>
       ) : null}
 
-      {showingTimer ? (
+      {settings.controls.showFullscreenButton && !fullscreen ? (
+        <button
+          className="btn btn-ghost btn-sm fixed right-3 top-3 z-40 !bg-black/50 opacity-70 hover:opacity-100"
+          onClick={toggleFullscreen}
+          aria-label="Full screen"
+          title="Full screen (press Esc to exit)"
+        >
+          <Maximize size={16} /> Full screen
+        </button>
+      ) : null}
+
+      {showingTimer && settings.controls.allowOnTv ? (
         <div
           className={`fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-4 transition-all duration-300 ${controlsVisible || state.status === 'paused' || done ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-6 opacity-0'}`}
         >

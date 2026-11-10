@@ -1,9 +1,10 @@
-import { expandPlan, totalSeconds, type PlanNode } from '@/lib/timer/engine';
+import { expandPlan, totalSeconds, type PlanNode, type Side } from '@/lib/timer/engine';
 
 // Isomorphic (no server-only imports): used by the server, the email, and the schedule page in the browser.
 export interface ExerciseLine {
   exercise: string;
   reps?: string;
+  side: Side;
 }
 
 export interface SessionSummary {
@@ -33,11 +34,12 @@ export function summarize(s: SessionLike): SessionSummary {
   const seen = new Set<string>();
   const exercises: ExerciseLine[] = [];
   for (const st of steps) {
-    if (!st.exercise) continue;
-    const key = `${st.exercise}\u0000${st.reps ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    exercises.push({ exercise: st.exercise, reps: st.reps });
+    for (const ex of st.exercises) {
+      const key = `${ex.name}\u0000${ex.reps ?? ''}\u0000${ex.side}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      exercises.push({ exercise: ex.name, reps: ex.reps, side: ex.side });
+    }
   }
   return {
     id: s.id,

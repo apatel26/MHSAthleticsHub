@@ -1,7 +1,7 @@
 import 'server-only';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { createSessionToken, SESSION_TTL_SEC, sessionCookieName, verifySessionToken } from '@/lib/session-token';
+import { createSessionToken, SESSION_TTL_SEC, sessionCookieAttributes, sessionCookieName, verifySessionToken } from '@/lib/session-token';
 import { findById, toPublic, type PublicUser, type UserRow } from '@/lib/users';
 
 export interface AuthedUser extends PublicUser {
@@ -24,18 +24,15 @@ export async function getSessionUser(): Promise<AuthedUser | null> {
 
 export async function startSession(row: UserRow): Promise<void> {
   const jar = await cookies();
-  jar.set(sessionCookieName(), createSessionToken(row.id, row.session_version), {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-    maxAge: SESSION_TTL_SEC,
-  });
+  const name = sessionCookieName();
+  jar.set(name, createSessionToken(row.id, row.session_version), { ...sessionCookieAttributes(name), maxAge: SESSION_TTL_SEC });
 }
 
 export async function endSession(): Promise<void> {
   const jar = await cookies();
-  jar.delete(sessionCookieName());
+  const name = sessionCookieName();
+  // Not `jar.delete(name)`: that drops the Secure/HttpOnly/SameSite attributes, and browsers ignore it for a `__Host-` cookie.
+  jar.set(name, '', { ...sessionCookieAttributes(name), maxAge: 0, expires: new Date(0) });
 }
 
 /** Guard for server-rendered pages. */

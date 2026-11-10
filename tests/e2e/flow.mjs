@@ -119,7 +119,7 @@ const addDays = (ymd, n) => {
 const blk = (id, kind, seconds, extra = {}) => ({ type: 'block', id, label: '', kind, seconds, ...extra });
 const PLAN = [
   blk('b1', 'prep', 10, { label: 'Get ready' }),
-  { type: 'group', id: 'g1', label: 'Set', repeat: 3, children: [blk('b2', 'work', 40, { exercise: 'Back Squat', reps: '5 x 5', notes: 'Drive through the floor' }), blk('b3', 'rest', 20)] },
+  { type: 'group', id: 'g1', label: 'Set', repeat: 3, children: [blk('b2', 'work', 40, { exercises: [{ name: 'Back Squat', reps: '5 x 5', side: 'both' }, { name: 'Single-leg RDL', reps: '8 each', side: 'left' }, { name: 'Split squat', reps: '8 each', side: 'right' }], notes: 'Drive through the floor' }), blk('b3', 'rest', 20)] },
 ];
 
 async function main() {
@@ -222,20 +222,20 @@ async function main() {
 
   section('4. People: create, safeguards, reset, deactivate, delete');
   const coachName = `e2e.coach.${stamp}`;
-  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: `${coachName}@example.invalid`, username: 'x' });
+  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: `${coachName}@example.invalid`, username: 'x', credentials: {} });
   check('invalid username rejected', r.status === 400, show(r));
-  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: 'not-an-email', username: coachName });
+  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: 'not-an-email', username: coachName, credentials: {} });
   check('invalid email rejected', r.status === 400, show(r));
-  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: `${coachName}@example.invalid`, username: coachName });
+  r = await admin.post('/api/users', { fullName: 'E2E Coach', email: `${coachName}@example.invalid`, username: coachName, credentials: { mode: 'temp', emailLogin: false } });
   const emailOff = r.status === 200 && r.json?.emailSent === false && !!r.json?.tempPassword;
   check('new person created (email disabled in this test, so the temp password is handed back)', emailOff, show(r));
   const coachId = r.json?.user?.id;
   if (coachId) created.users.push(coachId);
   const coachTemp = r.json?.tempPassword;
   check('temp password has the readable format', /^[A-Za-z2-9]{4}-[A-Za-z2-9]{4}-[A-Za-z2-9]{4}$/.test(coachTemp ?? ''), coachTemp);
-  r = await admin.post('/api/users', { fullName: 'Dup', email: `other.${coachName}@example.invalid`, username: coachName });
+  r = await admin.post('/api/users', { fullName: 'Dup', email: `other.${coachName}@example.invalid`, username: coachName, credentials: {} });
   check('duplicate username -> 409', r.status === 409, show(r));
-  r = await admin.post('/api/users', { fullName: 'Dup', email: `${coachName}@example.invalid`, username: `dup.${stamp}` });
+  r = await admin.post('/api/users', { fullName: 'Dup', email: `${coachName}@example.invalid`, username: `dup.${stamp}`, credentials: {} });
   check('duplicate email -> 409', r.status === 409, show(r));
 
   if (coachId) {
@@ -265,6 +265,34 @@ async function main() {
     r = await new Client().post('/api/auth/login', { username: coachName, password: resetTemp });
     check('a reactivated person can sign in again', r.status === 200, show(r));
   }
+
+  // JacketOps-style password options
+  const custom = `e2e.custom.${stamp}`;
+  r = await admin.post('/api/users', { fullName: 'Custom', email: `${custom}@example.invalid`, username: custom, credentials: { mode: 'custom', password: 'abc' } });
+  check('custom password under 4 characters rejected', r.status === 400, show(r));
+  r = await admin.post('/api/users', { fullName: 'Custom', email: `${custom}@example.invalid`, username: custom, credentials: { mode: 'custom', password: 'ab12', requireChange: false, note: 'ignored' } });
+  if (r.json?.user?.id) created.users.push(r.json.user.id);
+  check('custom password (no forced change) creates the person; nothing is returned to show', r.status === 200 && !r.json?.tempPassword, show(r));
+  r = await new Client().post('/api/auth/login', { username: custom, password: 'ab12' });
+  check('they sign in straight away with the typed password (no forced change)', r.status === 200 && r.json?.mustChangePassword === false, show(r));
+  const custom2 = `e2e.custom2.${stamp}`;
+  r = await admin.post('/api/users', { fullName: 'Custom Two', email: `${custom2}@example.invalid`, username: custom2, credentials: { mode: 'custom', password: 'wxyz', requireChange: true, note: 'Ask Coach for help' } });
+  if (r.json?.user?.id) created.users.push(r.json.user.id);
+  const c2 = new Client();
+  r = await c2.post('/api/auth/login', { username: custom2, password: 'wxyz' });
+  check('custom password with "require change" forces a change at first sign-in', r.status === 200 && r.json?.mustChangePassword === true, show(r));
+  r = await c2.get('/change-password');
+  check('the administrator note is shown on the first-login screen', r.status === 200 && /Ask Coach for help/.test(r.text), `HTTP ${r.status}`);
+  r = await admin.post('/api/users', { fullName: 'X', email: `x.${stamp}@example.invalid`, username: `x.${stamp}`, credentials: { mode: 'temp', surprise: 1 } });
+  check('unknown password option rejected', r.status === 400, show(r));
+
+  // change your own email in settings
+  r = await admin.patch('/api/me', { email: `e2e.new.${stamp}@example.invalid` });
+  check('a person can change their own email', r.status === 200 && r.json?.user?.email === `e2e.new.${stamp}@example.invalid`, show(r));
+  r = await admin.patch('/api/me', { email: `${custom}@example.invalid` });
+  check('changing to an email that is already used -> 409', r.status === 409, show(r));
+  r = await admin.patch('/api/me', { email: 'not-an-email' });
+  check('invalid email rejected', r.status === 400, show(r));
 
   const meId = (await admin.get('/api/me')).json?.user?.id;
   r = await admin.patch(`/api/users/${meId}`, { active: false });
@@ -406,7 +434,7 @@ async function main() {
   r = await tv.post('/api/tv/command', { type: 'start', sessionId: sid });
   check('start a workout from the TV (no sign-in needed)', r.status === 200 && r.json?.state?.status === 'running' && r.json.state.steps.length === 7 && r.json.state.team.startsWith('Varsity'), show(r));
   const first = r.json?.state;
-  check('the TV state carries the exercise and reps for the big display', first?.steps?.[1]?.exercise === 'Back Squat' && first?.steps?.[1]?.reps === '5 x 5');
+  check('the TV state carries several exercises per block, each with its side', first?.steps?.[1]?.exercises?.[0]?.name === 'Back Squat' && first?.steps?.[1]?.exercises?.[0]?.reps === '5 x 5' && first?.steps?.[1]?.exercises?.[1]?.side === 'left' && first?.steps?.[1]?.exercises?.[2]?.side === 'right');
   check('server clock is returned for sync', Math.abs(r.json?.serverNow - Date.now()) < 5000);
   r = await tv.post('/api/tv/command', { type: 'pause' });
   check('pause', r.json?.state?.status === 'paused', show(r));
@@ -429,6 +457,27 @@ async function main() {
   r = await tv.get('/api/tv/state');
   check("and the TV sees the phone's change", r.json?.state?.status === 'paused', show(r));
   r = await admin.post(`/api/tvs/${tvId}/command`, { type: 'resume' });
+
+  // Per-TV customization
+  r = await admin.get(`/api/tvs/${tvId}/settings`);
+  check('TV settings load with defaults', r.status === 200 && r.json?.settings?.side === 'both' && r.json?.settings?.idle?.showQuotes === true, show(r));
+  const base = r.json?.settings;
+  r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, side: 'left', textScale: 'xlarge', idle: { ...base.idle, showQuotes: false }, bogus: true });
+  check('settings with an unknown option are rejected', r.status === 400, show(r));
+  r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, accent: 'red' });
+  check('an invalid colour is rejected', r.status === 400, show(r));
+  r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, sound: { ...base.sound, volume: 500 } });
+  check('an out-of-range volume is rejected', r.status === 400, show(r));
+  r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, side: 'left', textScale: 'xlarge', idle: { ...base.idle, quoteIds: [mid] } });
+  check('valid settings are saved', r.status === 200 && r.json?.settings?.side === 'left', show(r));
+  r = await tv.get('/api/tv/state');
+  check('the TV receives its settings with its state', r.status === 200 && r.json?.settings?.side === 'left' && r.json?.settings?.textScale === 'xlarge' && r.json?.settings?.idle?.quoteIds?.[0] === mid, show(r));
+  r = await tv.put(`/api/tvs/${tvId}/settings`, base);
+  check('a TV device cannot change settings', r.status === 401, show(r));
+  const setRow = (await db.from('ath_tvs').select('settings_enc').eq('id', tvId).single()).data;
+  check('settings are encrypted at rest', setRow?.settings_enc?.startsWith('v1.') && !setRow.settings_enc.includes('xlarge'));
+  r = await tv.get('/api/tv/info');
+  check('TV info quotes carry ids so a TV can show only the chosen ones', r.json?.messages?.every(m => typeof m.id === 'string'), show(r));
 
   // Concurrency: many simultaneous commands must never be lost or half-applied.
   const before = (await tv.get('/api/tv/state')).json.state.version;
@@ -483,6 +532,25 @@ async function main() {
   check('a failed send does not leave an "already sent" marker behind', r.status === 200 || claim.length === 0, JSON.stringify(claim));
 
   section('10. Sign out');
+  // The cookie that clears the session must carry the same attributes as the one that set it. Browsers ignore a bare
+  // "delete" for a __Host- cookie (production), which leaves the person signed in.
+  const flags = sc =>
+    sc
+      .split(';')
+      .slice(1)
+      .map(s => s.trim().toLowerCase())
+      .filter(a => !/^(max-age|expires)=/.test(a))
+      .sort()
+      .join('|');
+  const loginAgain = new Client();
+  const li = await loginAgain.post('/api/auth/login', { username: ADMIN.username, password: NEWPASS });
+  const setSc = li.setCookie.find(c => /ath_session=/.test(c)) ?? '';
+  r = await loginAgain.post('/api/auth/logout');
+  const clearSc = r.setCookie.find(c => /ath_session=/.test(c)) ?? '';
+  check('sign out clears the cookie (empty value, expired, Max-Age=0)', r.status === 200 && /ath_session=;/.test(clearSc) && /max-age=0/i.test(clearSc), clearSc);
+  check('the clearing cookie has the same Path/HttpOnly/SameSite/Secure flags as the sign-in cookie', !!setSc && flags(setSc) === flags(clearSc), `${flags(setSc)}  vs  ${flags(clearSc)}`);
+  r = await loginAgain.get('/api/me');
+  check('the cleared session no longer works', r.status === 401, show(r));
   r = await admin.post('/api/auth/logout');
   check('sign out', r.status === 200, show(r));
   r = await admin.get('/api/me');

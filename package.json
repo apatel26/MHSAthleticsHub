@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node tests/e2e/flow.mjs",
+    "test:browser": "node tests/browser/ui-features.mjs",
     "create-admin": "node scripts/create-admin.mjs"
   },
   "dependencies": {
@@ -40,6 +41,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.3.1",
+    "playwright": "^1.65.0",
     "postcss": "^8",
     "tailwindcss": "^3.4.1",
     "typescript": "^5",

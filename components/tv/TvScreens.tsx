@@ -6,7 +6,9 @@ import { apiFetch, errorMessage } from '@/components/api';
 import { Spinner } from '@/components/ui';
 import { APP_TZ, formatTime } from '@/lib/time';
 import { formatTotal } from '@/lib/timer/engine';
+import type { CSSProperties } from 'react';
 import type { TvInfo } from '@/components/useTvFeed';
+import { TEXT_SCALE, type TvSettings } from '@/lib/tv-settings';
 
 /** Shown on a TV that has not been paired yet. A coach creates the TV in the dashboard and reads out the PIN. */
 export function PairScreen({ onPaired }: { onPaired: () => void }) {
@@ -61,44 +63,45 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
   );
 }
 
-const FALLBACK = [{ kind: 'quote' as const, text: 'Earn it every rep.', author: '' }];
-
-/** What the TV shows between workouts: the clock, a rotating quote or message, and today's team sessions. */
-export function IdleScreen({ info, now, onStart, starting }: { info: TvInfo | null; now: number; onStart: (id: string) => void; starting: string | null }) {
-  const messages = info && info.messages.length ? info.messages : FALLBACK;
+/** What the TV shows between workouts. Every part (clock, quotes, today's sessions...) is a per-TV setting. */
+export function IdleScreen({ info, now, onStart, starting, settings, canStart }: { info: TvInfo | null; now: number; onStart: (id: string) => void; starting: string | null; settings: TvSettings; canStart: boolean }) {
+  const idle = settings.idle;
+  // Only quotes/messages the coaches actually added, and only the ones chosen for this TV. There is no built-in quote.
+  const messages = idle.showQuotes ? (info?.messages ?? []).filter(m => !idle.quoteIds || idle.quoteIds.includes(m.id)) : [];
   const [i, setI] = useState(0);
   useEffect(() => {
-    const id = setInterval(() => setI(n => n + 1), 12_000);
+    const id = setInterval(() => setI(n => n + 1), idle.quoteSeconds * 1000);
     return () => clearInterval(id);
-  }, []);
-  const msg = messages[i % messages.length];
+  }, [idle.quoteSeconds]);
+  const msg = messages.length ? messages[i % messages.length] : null;
 
   const d = new Date(now);
-  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: APP_TZ });
+  const time = d.toLocaleTimeString('en-US', { hour: idle.clock24h ? '2-digit' : 'numeric', minute: '2-digit', hour12: !idle.clock24h, timeZone: APP_TZ });
   const date = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: APP_TZ });
-  const sessions = info?.sessions ?? [];
+  const sessions = idle.showSessions ? (info?.sessions ?? []) : [];
+  const style = { '--tv-scale': TEXT_SCALE[settings.textScale], ...(settings.accent ? { '--accent': settings.accent } : {}) } as CSSProperties;
 
   return (
-    <div className="tv">
+    <div className="tv" data-bg={settings.background} style={style}>
       <header className="flex items-start justify-between gap-4 px-[3vmin] pt-[2.5vmin]">
-        <Image src="/logo-sm.png" alt="MHS Athletics Hub" width={480} height={320} className="h-auto w-[min(30vw,22rem)]" />
+        {idle.showLogo ? <Image src="/logo-sm.png" alt="MHS Athletics Hub" width={480} height={320} className="h-auto w-[min(30vw,22rem)]" /> : <span />}
         <div className="text-right">
-          <div className="tv-exercise !text-[max(2rem,9vmin)]">{time}</div>
-          <div className="tv-meta">{date}</div>
+          {idle.showClock ? <div className="tv-exercise">{time}</div> : null}
+          {idle.showDate ? <div className="tv-meta">{date}</div> : null}
         </div>
       </header>
 
       <main className="flex flex-1 items-center justify-center px-[5vmin] text-center">
-        <div key={`${i}-${msg.text}`} className="tv-fade max-w-[90vw]">
-          <p className={msg.kind === 'quote' ? 'tv-exercise !font-semibold italic' : 'tv-exercise'}>
-            {msg.kind === 'quote' ? `“${msg.text}”` : msg.text}
-          </p>
-          {msg.author ? <p className="tv-reps mt-[2vmin] !text-ink-2">— {msg.author}</p> : null}
-        </div>
+        {msg ? (
+          <div key={`${i}-${msg.id}`} className="tv-fade max-w-[90vw]">
+            <p className={msg.kind === 'quote' ? 'tv-exercise !font-semibold italic' : 'tv-exercise'}>{msg.kind === 'quote' ? `“${msg.text}”` : msg.text}</p>
+            {msg.author ? <p className="tv-reps mt-[2vmin] !text-ink-2">— {msg.author}</p> : null}
+          </div>
+        ) : null}
       </main>
 
       <footer className="px-[3vmin] pb-[3vmin]">
-        {sessions.length === 0 ? (
+        {!idle.showSessions ? null : sessions.length === 0 ? (
           <p className="tv-meta text-center">Nothing scheduled today.</p>
         ) : (
           <>
@@ -108,8 +111,8 @@ export function IdleScreen({ info, now, onStart, starting }: { info: TvInfo | nu
                 <li key={s.id}>
                   <button
                     onClick={() => onStart(s.id)}
-                    disabled={starting !== null}
-                    className="card flex w-full items-center justify-between gap-4 p-[2vmin] text-left transition hover:border-accent focus-visible:border-accent disabled:opacity-60"
+                    disabled={starting !== null || !canStart}
+                    className="card flex w-full items-center justify-between gap-4 p-[2vmin] text-left transition hover:border-accent focus-visible:border-accent disabled:cursor-default disabled:opacity-100"
                   >
                     <span className="min-w-0">
                       <span className="tv-meta block !text-accent">
@@ -119,10 +122,12 @@ export function IdleScreen({ info, now, onStart, starting }: { info: TvInfo | nu
                       <span className="block truncate text-[max(1.1rem,3.4vmin)] font-extrabold">{s.team}</span>
                       <span className="tv-meta block truncate">{s.title}</span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-2 rounded-full bg-accent px-[2vmin] py-[1vmin] font-bold text-accent-ink">
-                      {starting === s.id ? <Spinner /> : <Play size={18} />}
-                      <span className="hidden text-[max(0.85rem,2.2vmin)] sm:inline">Start{idx < 9 ? ` (${idx + 1})` : ''}</span>
-                    </span>
+                    {canStart ? (
+                      <span className="flex shrink-0 items-center gap-2 rounded-full bg-accent px-[2vmin] py-[1vmin] font-bold text-accent-ink">
+                        {starting === s.id ? <Spinner /> : <Play size={18} />}
+                        <span className="hidden text-[max(0.85rem,2.2vmin)] sm:inline">Start{idx < 9 ? ` (${idx + 1})` : ''}</span>
+                      </span>
+                    ) : null}
                   </button>
                 </li>
               ))}

@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { api, ApiError, readJson } from '@/lib/http';
 import { toPublic, updateProfile } from '@/lib/users';
-import { personNameSchema, themeSchema } from '@/lib/schemas';
+import { emailSchema, personNameSchema, themeSchema } from '@/lib/schemas';
 
 const schema = z
-  .object({ theme: themeSchema.optional(), digestEnabled: z.boolean().optional(), fullName: personNameSchema.optional() })
+  .object({ theme: themeSchema.optional(), digestEnabled: z.boolean().optional(), fullName: personNameSchema.optional(), email: emailSchema.optional() })
   .strict();
 
 export const GET = api({ auth: 'user', allowPasswordChange: true }, async ({ user }) => {

@@ -65,6 +65,7 @@ create table if not exists ath_users (
   theme text not null default 'jacket-gold' check (char_length(theme) <= 40),
   digest_enabled boolean not null default true,
   session_version integer not null default 1,
+  login_note_enc text,
   last_login_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -117,6 +118,7 @@ create table if not exists ath_tvs (
   last_seen_at timestamptz,
   state_enc text,
   state_version bigint not null default 0,
+  settings_enc text,
   created_by uuid references ath_users (id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -141,6 +143,10 @@ create table if not exists ath_digest_log (
   sent_at timestamptz not null default now(),
   recipients integer not null default 0
 );
+
+-- Upgrades for databases created before these columns existed (no-ops on new ones).
+alter table ath_users add column if not exists login_note_enc text;
+alter table ath_tvs add column if not exists settings_enc text;
 
 create or replace function ath_touch_updated_at() returns trigger
 language plpgsql set search_path = '' as $$

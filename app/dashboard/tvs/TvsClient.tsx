@@ -2,9 +2,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { Copy, KeyRound, Pencil, Plus, Smartphone, Trash2, Tv, Unplug } from 'lucide-react';
+import { Copy, KeyRound, Pencil, Plus, Settings2, Smartphone, Trash2, Tv, Unplug } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, Field, Modal, PageHeader, Spinner } from '@/components/ui';
+import { TvSettingsModal } from '@/components/TvSettingsModal';
 import type { TvInfo } from '@/lib/tv';
 
 function ago(iso: string | null): string {
@@ -25,6 +26,7 @@ export function TvsClient({ initialTvs }: { initialTvs: TvInfo[] }) {
   const [creating, setCreating] = useState(false);
   const [pin, setPin] = useState<{ name: string; pin: string } | null>(null);
   const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
+  const [settingsFor, setSettingsFor] = useState<{ id: string; name: string } | null>(null);
   // Only read in the browser, after the PIN dialog opens (never during server rendering).
   const origin = pin ? window.location.origin : '';
 
@@ -37,9 +39,9 @@ export function TvsClient({ initialTvs }: { initialTvs: TvInfo[] }) {
     }
   }, []);
 
-  // Online/Offline changes by itself, so refresh quietly every 10 seconds.
+  // Online/Offline changes by itself, so refresh quietly every 3 seconds while the page is visible.
   useEffect(() => {
-    const id = setInterval(() => !document.hidden && void refresh(), 10_000);
+    const id = setInterval(() => !document.hidden && void refresh(), 3_000);
     return () => clearInterval(id);
   }, [refresh]);
 
@@ -166,6 +168,9 @@ export function TvsClient({ initialTvs }: { initialTvs: TvInfo[] }) {
                     <Smartphone size={14} /> Remote
                   </Link>
                 ) : null}
+                <button className="btn btn-ghost btn-sm" onClick={() => setSettingsFor({ id: tv.id, name: tv.name })}>
+                  <Settings2 size={14} /> Customize
+                </button>
                 <button className="btn btn-ghost btn-sm" onClick={() => newPin(tv)}>
                   <KeyRound size={14} /> New PIN
                 </button>
@@ -228,6 +233,8 @@ export function TvsClient({ initialTvs }: { initialTvs: TvInfo[] }) {
           </div>
         ) : null}
       </Modal>
+
+      <TvSettingsModal key={settingsFor?.id ?? 'none'} tv={settingsFor} onClose={() => setSettingsFor(null)} />
 
       <Modal open={rename !== null} title="Rename TV" onClose={() => setRename(null)}>
         {rename ? (

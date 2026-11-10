@@ -4,7 +4,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { CalendarDays, LayoutDashboard, LogOut, Menu, MessageSquareQuote, Settings, Smartphone, Tv, Users, X } from 'lucide-react';
-import { apiFetch } from '@/components/api';
+import { toast } from 'sonner';
+import { apiFetch, errorMessage } from '@/components/api';
 
 const NAV = [
   { href: '/dashboard', label: 'Today', icon: LayoutDashboard, exact: true },
@@ -23,11 +24,14 @@ export function DashboardShell({ user, children }: { user: { fullName: string; u
   async function signOut() {
     try {
       await apiFetch('/api/auth/logout', { method: 'POST', body: {} });
-    } finally {
-      // Deliberate full page load: clears all client state after signing out.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.href = '/login';
+    } catch (err) {
+      // Do not pretend it worked: going to /login while still signed in just bounces back to the dashboard.
+      toast.error(`Could not sign you out: ${errorMessage(err)}. Please try again.`);
+      return;
     }
+    // Deliberate full page load: clears all client state after signing out.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.href = '/login';
   }
 
   const links = (

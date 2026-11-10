@@ -17,15 +17,20 @@ export function SettingsClient({ user }: Props) {
   const [theme, setTheme] = useState(user.theme);
   const [digest, setDigest] = useState(user.digestEnabled);
   const [savingName, setSavingName] = useState(false);
+  const [email, setEmail] = useState(user.email);
+  const [savedEmail, setSavedEmail] = useState(user.email);
 
   async function saveName(e: FormEvent) {
     e.preventDefault();
-    if (savingName || !name.trim() || name.trim() === savedName) return;
+    const changedName = name.trim() !== savedName;
+    const changedEmail = email.trim().toLowerCase() !== savedEmail;
+    if (savingName || !name.trim() || !email.trim() || (!changedName && !changedEmail)) return;
     setSavingName(true);
     try {
-      await apiFetch('/api/me', { method: 'PATCH', body: { fullName: name.trim() } });
+      await apiFetch('/api/me', { method: 'PATCH', body: { ...(changedName ? { fullName: name.trim() } : {}), ...(changedEmail ? { email: email.trim() } : {}) } });
       setSavedName(name.trim());
-      toast.success('Name updated');
+      setSavedEmail(email.trim().toLowerCase());
+      toast.success('Profile updated');
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -69,10 +74,10 @@ export function SettingsClient({ user }: Props) {
             <Field label="Full name">
               <input className="input" value={name} maxLength={80} onChange={e => setName(e.target.value)} />
             </Field>
-            <Field label="Email" hint="Ask another person on the Hub to change this for you.">
-              <input className="input" value={user.email} disabled />
+            <Field label="Email" hint="Used only for notifications (login details and the daily workout email). You sign in with your username.">
+              <input className="input" type="email" value={email} maxLength={254} onChange={e => setEmail(e.target.value)} autoComplete="email" />
             </Field>
-            <button className="btn btn-primary" disabled={savingName || !name.trim() || name.trim() === savedName}>
+            <button className="btn btn-primary" disabled={savingName || !name.trim() || !email.trim() || (name.trim() === savedName && email.trim().toLowerCase() === savedEmail)}>
               {savingName ? <Spinner /> : null} Save
             </button>
           </form>
