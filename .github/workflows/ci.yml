@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [preview, main]
+  pull_request:
+    branches: [preview, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Skips cleanly until the app is scaffolded (no package.json yet).
+      - uses: actions/setup-node@v4
+        if: hashFiles('package.json') != ''
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        if: hashFiles('package.json') != ''
+        run: npm ci
+
+      - name: Lint
+        if: hashFiles('package.json') != ''
+        run: npm run lint --if-present
+
+      - name: Type check
+        if: hashFiles('tsconfig.json') != ''
+        run: npx tsc --noEmit
+
+      # Placeholder values only: CI never sees real keys.
+      - name: Build
+        if: hashFiles('package.json') != ''
+        env:
+          SESSION_SECRET: ci-placeholder-session-secret-not-real
+          SUPABASE_URL: https://placeholder.supabase.co
+          SUPABASE_SECRET_KEY: sb_secret_placeholder
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+        run: npm run build --if-present
