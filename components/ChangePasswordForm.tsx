@@ -5,10 +5,7 @@ import { Check, KeyRound } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { Field, Spinner } from '@/components/ui';
 
-const RULES: { label: string; ok: (p: string) => boolean }[] = [
-  { label: 'At least 10 characters', ok: p => p.length >= 10 },
-  { label: 'A letter and a number', ok: p => /[A-Za-z]/.test(p) && /[0-9]/.test(p) },
-];
+const RULES: { label: string; ok: (p: string) => boolean }[] = [{ label: 'At least 4 characters', ok: p => p.length >= 4 }];
 
 export function ChangePasswordForm({ forced = false }: { forced?: boolean }) {
   const [current, setCurrent] = useState('');

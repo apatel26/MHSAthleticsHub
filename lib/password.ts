@@ -5,7 +5,7 @@ import { randomInt } from 'node:crypto';
 const ROUNDS = 12;
 /** bcrypt silently ignores everything after 72 bytes, so longer passwords are rejected outright. */
 export const MAX_PASSWORD_BYTES = 72;
-export const MIN_PASSWORD_LENGTH = 10;
+export const MIN_PASSWORD_LENGTH = 4;
 
 export function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, ROUNDS);
@@ -27,21 +27,15 @@ export async function verifyPassword(password: string, hash: string | null): Pro
   return bcrypt.compare(password, hash);
 }
 
-const COMMON = new Set([
-  'password', 'password1', 'password12', 'password123', '1234567890', '12345678910', 'qwertyuiop', 'qwerty12345',
-  'iloveyou12', 'letmein123', 'welcome123', 'admin12345', 'football1', 'basketball1', 'meridian1', 'jackets123',
-  'yellowjacket', 'athletics1', 'weightroom1',
-]);
-
-/** Returns a message describing what is wrong, or null if the password is acceptable. */
-export function passwordProblem(password: string, username?: string): string | null {
+/**
+ * Returns a message describing what is wrong, or null if the password is acceptable.
+ * The department chose a simple rule: anything goes as long as it is at least 4 characters. The only other limit is
+ * technical: bcrypt ignores everything after 72 bytes, so longer passwords are refused instead of silently truncated.
+ * Sign-in rate limiting is what protects short passwords from guessing.
+ */
+export function passwordProblem(password: string): string | null {
   if (password.length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
   if (Buffer.byteLength(password) > MAX_PASSWORD_BYTES) return `Use at most ${MAX_PASSWORD_BYTES} characters.`;
-  if (COMMON.has(password.toLowerCase())) return 'That password is too common.';
-  if (username && username.length >= 3 && password.toLowerCase().includes(username.toLowerCase())) {
-    return 'The password cannot contain your username.';
-  }
-  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) return 'Include at least one letter and one number.';
   return null;
 }
 

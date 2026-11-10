@@ -99,7 +99,9 @@ concurrency, encryption at rest, rate limits, CSRF) and refuses to run against p
 
 ## Security notes
 
-- Passwords: bcrypt (cost 12), 10+ characters, never stored or logged. Sign-in is rate limited per username and per IP.
+- Passwords: bcrypt (cost 12), never stored or logged. The department rule is simple: any password with 4 or more
+  characters (up to 72 bytes). Because short passwords are easier to guess, sign-in is rate limited per username and per
+  IP (5 wrong tries per username and 20 per IP in 15 minutes).
 - Sessions: signed, HttpOnly, SameSite=Lax cookies that last 24 hours. Changing or resetting a password signs the
   person out everywhere. Deactivating someone takes effect immediately.
 - Every `/api` route validates input (unknown fields are rejected), checks the request came from our own site (CSRF),

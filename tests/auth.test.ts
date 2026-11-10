@@ -70,13 +70,12 @@ describe('passwords', () => {
     expect(passwordProblem('a1'.repeat(40))).toMatch(/at most/);
   });
 
-  it('enforces the password policy', () => {
-    expect(passwordProblem('short1')).toMatch(/at least 10/);
-    expect(passwordProblem('onlyletters!!')).toMatch(/letter and one number/);
-    expect(passwordProblem('1234567890')).toMatch(/too common|letter/);
-    expect(passwordProblem('Password123')).toMatch(/too common/);
-    expect(passwordProblem('coach.smith2026', 'coach.smith')).toMatch(/username/);
-    expect(passwordProblem('Tr1ceps-Curl-Day')).toBeNull();
+  it('uses the simple department rule: anything with at least 4 characters', () => {
+    expect(passwordProblem('')).toMatch(/at least 4/);
+    expect(passwordProblem('abc')).toMatch(/at least 4/);
+    for (const ok of ['abcd', '1234', 'gym1', 'password', 'football', '    ', 'Tr1ceps-Curl-Day', 'ünïcödé!']) {
+      expect(passwordProblem(ok)).toBeNull();
+    }
   });
 
   it('generates readable, unique temporary passwords that pass the policy', () => {

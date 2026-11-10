@@ -14,16 +14,16 @@ const POINTS = [
 export default function LoginPage() {
   return (
     <main className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
-      <section className="relative hidden flex-col justify-between overflow-hidden border-r border-line bg-bg-2 p-12 lg:flex">
+      <section className="relative hidden flex-col items-center justify-center gap-14 overflow-hidden border-r border-line bg-bg-2 p-12 lg:flex">
         <div
           aria-hidden
           className="pointer-events-none absolute inset-0 opacity-70"
-          style={{ background: 'radial-gradient(60% 50% at 30% 20%, var(--accent-sub) 0%, transparent 70%)' }}
+          style={{ background: 'radial-gradient(60% 50% at 50% 35%, var(--accent-sub) 0%, transparent 70%)' }}
         />
-        <div className="relative">
-          <Image src="/logo.png" alt="MHS Athletics Hub" width={960} height={640} priority className="h-auto w-full max-w-md" />
+        <div className="relative flex w-full justify-center">
+          <Image src="/logo.png" alt="MHS Athletics Hub" width={960} height={640} priority className="h-auto w-full max-w-lg" />
         </div>
-        <ul className="relative space-y-5">
+        <ul className="relative w-full max-w-md space-y-5">
           {POINTS.map(p => (
             <li key={p.title} className="flex gap-4">
               <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-sub text-accent">
@@ -43,8 +43,8 @@ export default function LoginPage() {
           <div className="mb-8 flex justify-center lg:hidden">
             <Image src="/logo-sm.png" alt="MHS Athletics Hub" width={480} height={320} priority className="h-auto w-64" />
           </div>
-          <h1 className="text-3xl font-extrabold tracking-tight">Welcome back</h1>
-          <p className="mb-8 mt-2 text-sm text-ink-2">Sign in to run workouts and manage the schedule.</p>
+          <h1 className="text-center text-3xl font-extrabold tracking-tight lg:text-left">Welcome back</h1>
+          <p className="mb-8 mt-2 text-center text-sm text-ink-2 lg:text-left">Sign in to run workouts and manage the schedule.</p>
           <LoginForm />
           <p className="mt-8 text-center text-xs text-ink-3">Accounts are created by a department administrator.</p>
         </div>

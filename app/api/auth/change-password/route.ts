@@ -23,7 +23,7 @@ export const POST = api({ auth: 'user', allowPasswordChange: true }, async ({ re
   await clearFailures('pwchange_user', user.id);
 
   if (newPassword === currentPassword) throw new ApiError(400, 'Choose a password that is different from the current one');
-  const problem = passwordProblem(newPassword, user.username);
+  const problem = passwordProblem(newPassword);
   if (problem) throw new ApiError(400, problem, 'WEAK_PASSWORD');
 
   // Bumps session_version: every other device is signed out. This device gets a fresh session below.

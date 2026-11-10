@@ -195,10 +195,10 @@ async function main() {
   r = await admin.get('/change-password');
   check('change-password page renders', r.status === 200, `HTTP ${r.status}`);
 
-  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: 'short1' });
-  check('weak password (too short) rejected', r.status === 400, show(r));
-  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: 'onlyletterspassword' });
-  check('password without a number rejected', r.status === 400, show(r));
+  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: 'abc' });
+  check('a 3-character password is rejected (minimum is 4)', r.status === 400, show(r));
+  r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: 'x'.repeat(80) });
+  check('a password over 72 bytes is rejected (bcrypt would truncate it)', r.status === 400, show(r));
   r = await admin.post('/api/auth/change-password', { currentPassword: ADMIN.temp, newPassword: ADMIN.temp });
   check('reusing the temporary password rejected', r.status === 400, show(r));
   r = await admin.post('/api/auth/change-password', { currentPassword: 'not-the-password', newPassword: NEWPASS });
@@ -242,8 +242,10 @@ async function main() {
     const coach = new Client();
     r = await coach.post('/api/auth/login', { username: coachName.toUpperCase(), password: coachTemp });
     check('the new person can sign in (username is not case sensitive)', r.status === 200 && r.json?.mustChangePassword === true, show(r));
-    r = await coach.post('/api/auth/change-password', { currentPassword: coachTemp, newPassword: 'Coach-Pass-7731' });
-    check('new person sets their own password', r.status === 200, show(r));
+    r = await coach.post('/api/auth/change-password', { currentPassword: coachTemp, newPassword: 'gym1' });
+    check('new person sets their own password (a simple 4-character one is accepted)', r.status === 200, show(r));
+    r = await new Client().post('/api/auth/login', { username: coachName, password: 'gym1' });
+    check('and can then sign in with that simple password', r.status === 200 && r.json?.mustChangePassword === false, show(r));
     r = await coach.get('/api/users');
     check('every person is a full admin (can list people)', r.status === 200 && r.json?.users?.length >= 2, show(r));
 
