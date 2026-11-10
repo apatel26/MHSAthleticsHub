@@ -69,6 +69,8 @@ const { error } = await db.from('ath_users').insert({
   email_idx: blindIndex(email, 'email', cfg.blind),
   password_hash: await bcrypt.hash(password, 12),
   must_change_password: true,
+  // --no-digest keeps the daily email off (useful when the email is a placeholder the person will replace).
+  digest_enabled: args['no-digest'] !== true,
 });
 
 if (error) {
