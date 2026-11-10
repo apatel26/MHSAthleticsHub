@@ -2,6 +2,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { apiFetch, errorMessage } from '@/components/api';
+import { Volume2 } from 'lucide-react';
+import { playTest } from '@/components/audio';
 import { Modal, Spinner } from '@/components/ui';
 import { DEFAULT_TV_SETTINGS, type TvSettings } from '@/lib/tv-settings';
 
@@ -192,7 +194,21 @@ export function TvSettingsModal({ tv, onClose }: { tv: { id: string; name: strin
 
           <Section title="Sound">
             <Toggle label="Sound on" checked={s.sound.enabled} onChange={v => edit(d => void (d.sound.enabled = v))} />
-            <Range label="Volume" value={s.sound.volume} min={0} max={100} step={5} unit="%" onChange={v => edit(d => void (d.sound.volume = v))} />
+            <div className="sm:col-span-2">
+              <Range label="Volume" value={s.sound.volume} min={0} max={100} step={5} unit="%" onChange={v => edit(d => void (d.sound.volume = v))} />
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={async () => {
+                    if (!(await playTest(s.sound.volume / 100))) toast.error('Your browser blocked sound. Click anywhere on the page, then try again.');
+                  }}
+                >
+                  <Volume2 size={14} /> Test sound
+                </button>
+                <span className="text-xs text-ink-3">Plays on this device. 100% is the loudest the speakers can go, so also turn up the TV&apos;s own volume.</span>
+              </div>
+            </div>
             <Toggle label="Double beep at 10 seconds" checked={s.sound.tenSecond} onChange={v => edit(d => void (d.sound.tenSecond = v))} />
             <Toggle label="Tick on the last 5 seconds" checked={s.sound.countdown} onChange={v => edit(d => void (d.sound.countdown = v))} />
             <Toggle label="Tone at the end of each block" checked={s.sound.endTone} onChange={v => edit(d => void (d.sound.endTone = v))} />

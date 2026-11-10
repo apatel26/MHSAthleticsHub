@@ -420,6 +420,84 @@ try {
     ok('the button can be turned off per TV', (await btn.count()) === 0 || !(await btn.isVisible()));
   });
 
+  await section(page, '8b. Sound: volume slider on the phone, TV beeps when it changes, Test sound button', async () => {
+    // Count every beep the page starts (each beep is one oscillator), so we can prove the TV and the dialog really sound.
+    const patchBeeps = p =>
+      p.evaluate(() => {
+        if (window.__beepsPatched) return;
+        window.__beepsPatched = true;
+        window.__beeps = [];
+        const orig = OscillatorNode.prototype.start;
+        OscillatorNode.prototype.start = function (...a) {
+          window.__beeps.push({ type: this.type, freq: this.frequency.value });
+          return orig.apply(this, a);
+        };
+      });
+    const beeps = p => p.evaluate(() => window.__beeps ?? []);
+    const resetBeeps = p => p.evaluate(() => void (window.__beeps = []));
+
+    // The workout from section 7 is still running on the TV and would beep by itself: stop it first.
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'stop' });
+    await waitText(t => !/Back Squat/.test(t), 8000);
+    await patchBeeps(tvPage);
+    await tvPage.keyboard.press('Shift'); // the one key press that unlocks sound on a TV
+    await sleep(1500);
+    await resetBeeps(tvPage);
+
+    await page.goto(`${BASE}/dashboard/control?tv=${tvId}`);
+    await settle(page);
+    const slider = page.getByLabel('TV volume');
+    await slider.waitFor({ timeout: 12000 });
+    const startVol = (await api(ctx, 'GET', `/api/tvs/${tvId}/settings`)).json.settings.sound.volume;
+    ok('the phone remote has a TV volume slider showing the TV\'s current volume', (await slider.inputValue()) === String(startVol), `${await slider.inputValue()} vs ${startVol}`);
+
+    await slider.focus();
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowLeft'); // 100 -> 40 in steps of 5, like dragging
+    ok('the slider moves as you drag it', (await slider.inputValue()) === String(startVol - 60), await slider.inputValue());
+    let saved = null;
+    for (let i = 0; i < 30 && saved !== startVol - 60; i++) {
+      await sleep(250);
+      saved = (await api(ctx, 'GET', `/api/tvs/${tvId}/settings`)).json.settings.sound.volume;
+    }
+    ok('the new volume is saved a moment after you let go', saved === startVol - 60, String(saved));
+
+    let got = [];
+    for (let i = 0; i < 40 && got.length < 1; i++) {
+      await sleep(250);
+      got = await beeps(tvPage);
+    }
+    ok('the TV beeps when the volume changes', got.length >= 1, JSON.stringify(got));
+    ok('...with the loud square-wave beep', got.every(b => b.type === 'square' && b.freq >= 1000), JSON.stringify(got));
+    await sleep(3500);
+    ok('...and only once (not on every refresh)', (await beeps(tvPage)).length === got.length, JSON.stringify(await beeps(tvPage)));
+    ok('the slider does not jump back after saving', (await slider.inputValue()) === String(startVol - 60), await slider.inputValue());
+
+    // Sound switched off for the TV: the slider says so, and the TV stays quiet.
+    await setSettings({ sound: { ...(await api(ctx, 'GET', `/api/tvs/${tvId}/settings`)).json.settings.sound, enabled: false } });
+    await page.reload();
+    await settle(page);
+    ok('with sound off the remote says so', await page.getByText(/Sound is turned off for this TV/).isVisible());
+    await setSettings({ sound: { ...(await api(ctx, 'GET', `/api/tvs/${tvId}/settings`)).json.settings.sound, enabled: true } });
+
+    // Customize dialog: the Test sound button plays the double beep and the end tone on this device.
+    await page.goto(`${BASE}/dashboard/tvs`);
+    await settle(page);
+    const row = page.getByText(tvName).first().locator('xpath=ancestor::*[.//button[contains(., "Customize")]][1]');
+    await row.getByRole('button', { name: /Customize/ }).click();
+    const dlg = page.getByRole('dialog');
+    await dlg.getByRole('button', { name: /Test sound/ }).waitFor({ timeout: 10000 });
+    await patchBeeps(page);
+    await resetBeeps(page);
+    await dlg.getByRole('button', { name: /Test sound/ }).click();
+    await sleep(1200);
+    const test = await beeps(page);
+    ok('Test sound plays the double beep and the end tone (3 beeps)', test.length === 3, JSON.stringify(test));
+    await page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+
+    await api(ctx, 'PATCH', `/api/tvs/${tvId}/settings`, { volume: 100 });
+  });
+
   await section(page, '9. Sign out', async () => {
     await page.goto(`${BASE}/dashboard`);
     await settle(page);

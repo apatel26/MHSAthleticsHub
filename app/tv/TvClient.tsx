@@ -31,6 +31,27 @@ export function TvClient() {
   // playTone() itself does nothing while the browser still has audio locked, so beeps can stay enabled.
   useBeeps(state, serverNow, paired, settings.sound);
 
+  // Latest volume for the one-time unlock beep below (that effect only runs once).
+  const volume = settings.sound.volume;
+  const soundEnabled = settings.sound.enabled;
+  const volumeRef = useRef(volume);
+  useEffect(() => {
+    volumeRef.current = volume;
+  });
+  // When a coach changes the volume (phone remote or Customize), beep once at the new level so they can hear it.
+  const lastVolume = useRef<number | null>(null);
+  useEffect(() => {
+    if (!paired) return;
+    if (lastVolume.current === null) {
+      lastVolume.current = volume; // first value after connecting: nothing changed, stay quiet
+      return;
+    }
+    if (lastVolume.current !== volume) {
+      lastVolume.current = volume;
+      if (soundEnabled) playTone('tick', volume / 100);
+    }
+  }, [paired, volume, soundEnabled]);
+
   // Browsers keep audio locked until a key press or click. The first one unlocks it for good.
   useEffect(() => {
     let confirmed = false;
@@ -38,7 +59,7 @@ export function TvClient() {
       const ok = unlockAudio();
       if (ok && !confirmed) {
         confirmed = true;
-        playTone('tick'); // a soft confirmation that sound works
+        playTone('tick', volumeRef.current / 100); // a short confirmation that sound works
       }
       if (ok) {
         window.removeEventListener('pointerdown', unlock);

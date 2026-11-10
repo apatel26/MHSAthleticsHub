@@ -130,7 +130,9 @@ seconds:
 - **Layout, text size, background** and **colors** (accent, work, rest, get ready).
 - **What shows on the timer**: team, title, set/round counters, progress bar, up next, notes, block count, clock.
 - **Last seconds**: when the timer turns red and whether it pulses.
-- **Sound**: on/off, the 10-second beep, the last-5-seconds ticks, the end tone, volume.
+- **Sound**: on/off, the 10-second beep, the last-5-seconds ticks, the end tone, volume (with a **Test sound** button).
+  The beeps are loud square-wave tones; **100% is the loudest the TV's speakers can go** (also turn up the TV's own
+  volume). The phone **Remote** page has a **TV volume** slider too: the TV beeps once at the new level so you can hear it.
 - **Idle screen**: clock (12/24 hour), date, logo, today's workouts, and **quotes**. Quotes are only the ones you add under
   **Quotes** and tick for that TV; there is no built-in quote.
 - **Controls**: whether the TV itself can start/pause/skip, how fast its control bar hides, the **Full screen** button,

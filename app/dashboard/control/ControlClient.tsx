@@ -1,9 +1,9 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, WifiOff } from 'lucide-react';
-import { errorMessage } from '@/components/api';
+import { Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, Volume2, VolumeX, WifiOff } from 'lucide-react';
+import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, PageHeader, Spinner } from '@/components/ui';
 import type { TvOption } from '@/components/StartOnTv';
 import { TimerView } from '@/components/tv/TimerView';
@@ -68,6 +68,55 @@ export function ControlClient({ tvs, initialTvId, sessions }: { tvs: TvOption[];
   );
 }
 
+/** Volume slider for the TV's beeps. Saves a moment after you stop dragging; the TV beeps once at the new level. */
+function VolumeControl({ tvId, current, soundOn }: { tvId: string; current: number; soundOn: boolean }) {
+  const [pending, setPending] = useState<number | null>(null); // what the slider shows while a change is on its way
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const releaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const shown = pending ?? current;
+
+  useEffect(
+    () => () => {
+      clearTimeout(saveTimer.current);
+      clearTimeout(releaseTimer.current);
+    },
+    [],
+  );
+
+  function change(v: number) {
+    setPending(v);
+    clearTimeout(saveTimer.current);
+    clearTimeout(releaseTimer.current);
+    saveTimer.current = setTimeout(async () => {
+      try {
+        await apiFetch(`/api/tvs/${tvId}/settings`, { method: 'PATCH', body: { volume: v } });
+        // Keep showing what you set until the next refresh from the server has caught up, so the slider never jumps back.
+        releaseTimer.current = setTimeout(() => setPending(p => (p === v ? null : p)), 2500);
+      } catch (e) {
+        toast.error(errorMessage(e));
+        setPending(null);
+      }
+    }, 400);
+  }
+
+  return (
+    <section className="card p-4">
+      <div className="mb-2 flex items-center justify-between">
+        <h2 className="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-ink-3">
+          {shown === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />} TV volume
+        </h2>
+        <span className="text-sm font-extrabold tabular-nums">{shown}%</span>
+      </div>
+      <input type="range" className="w-full" min={0} max={100} step={5} value={shown} aria-label="TV volume" onChange={e => change(Number(e.target.value))} />
+      <p className="mt-2 text-xs text-ink-3">
+        {soundOn
+          ? "The TV beeps once when you change it. 100% is the loudest the TV can go, so also check the TV's own volume."
+          : 'Sound is turned off for this TV. Turn it on with Customize on the TVs page.'}
+      </p>
+    </section>
+  );
+}
+
 function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[] }) {
   const { feed, serverNow, send } = useTvFeed({ kind: 'user', tvId: tv.id });
   useTick(250);
@@ -118,6 +167,8 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
           </span>
         ) : null}
       </div>
+
+      <VolumeControl tvId={tv.id} current={feed.settings.sound.volume} soundOn={feed.settings.sound.enabled} />
 
       {idle ? (
         <div className="card px-6 py-10 text-center">

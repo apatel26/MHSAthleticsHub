@@ -52,7 +52,7 @@ export const DEFAULT_TV_SETTINGS: TvSettings = {
   colors: { work: null, rest: null, prep: null },
   show: { team: true, title: true, rounds: true, next: true, blockCount: true, progress: true, notes: true, clock: false },
   urgent: { seconds: 5, pulse: true },
-  sound: { enabled: true, tenSecond: true, countdown: true, endTone: true, volume: 80 },
+  sound: { enabled: true, tenSecond: true, countdown: true, endTone: true, volume: 100 },
   idle: { showClock: true, clock24h: false, showDate: true, showLogo: true, showSessions: true, showQuotes: true, quoteIds: null, quoteSeconds: 12 },
   controls: { allowOnTv: true, hideAfterSeconds: 6, showFullscreenButton: true },
   keepAwake: true,

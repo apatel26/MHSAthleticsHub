@@ -476,6 +476,26 @@ async function main() {
   check('a TV device cannot change settings', r.status === 401, show(r));
   const setRow = (await db.from('ath_tvs').select('settings_enc').eq('id', tvId).single()).data;
   check('settings are encrypted at rest', setRow?.settings_enc?.startsWith('v1.') && !setRow.settings_enc.includes('xlarge'));
+  // Quick volume change from the phone remote
+  r = await admin.patch(`/api/tvs/${tvId}/settings`, { volume: 35 });
+  check('the phone can change just the volume', r.status === 200 && r.json?.settings?.sound?.volume === 35, show(r));
+  check('...without touching any other option', r.json?.settings?.side === 'left' && r.json?.settings?.textScale === 'xlarge' && r.json?.settings?.idle?.quoteIds?.[0] === mid, show(r));
+  r = await tv.get('/api/tv/state');
+  check('the TV receives the new volume', r.json?.settings?.sound?.volume === 35, show(r));
+  r = await admin.get(`/api/tvs/${tvId}/state`);
+  check('the phone sees the TV settings with the state', r.status === 200 && r.json?.settings?.sound?.volume === 35, show(r));
+  for (const bad of [101, -1, 12.5, '50', null]) {
+    r = await admin.patch(`/api/tvs/${tvId}/settings`, { volume: bad });
+    check(`volume ${JSON.stringify(bad)} is rejected`, r.status === 400, show(r));
+  }
+  r = await admin.patch(`/api/tvs/${tvId}/settings`, { volume: 50, side: 'right' });
+  check('the volume endpoint rejects any other option', r.status === 400, show(r));
+  r = await tv.patch(`/api/tvs/${tvId}/settings`, { volume: 10 });
+  check('a TV device cannot change the volume', r.status === 401, show(r));
+  r = await admin.patch('/api/tvs/00000000-0000-4000-8000-000000000000/settings', { volume: 10 });
+  check('volume change on an unknown TV is 404', r.status === 404, show(r));
+  r = await admin.patch(`/api/tvs/${tvId}/settings`, { volume: 100 });
+  check('full volume (100) is accepted', r.status === 200 && r.json?.settings?.sound?.volume === 100, show(r));
   r = await tv.get('/api/tv/info');
   check('TV info quotes carry ids so a TV can show only the chosen ones', r.json?.messages?.every(m => typeof m.id === 'string'), show(r));
 
