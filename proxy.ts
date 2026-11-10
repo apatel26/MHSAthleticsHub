@@ -34,13 +34,17 @@ export function proxy(req: NextRequest) {
 
   const nonce = btoa(crypto.randomUUID());
   const dev = process.env.NODE_ENV !== 'production';
+  // Only the signed-in dashboard talks to OneSignal (push notifications); the TV and login pages never do.
+  const onDashboard = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
+  const connect = onDashboard ? `'self' https://onesignal.com https://*.onesignal.com` : `'self'`;
   const csp = [
     `default-src 'self'`,
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? ` 'unsafe-eval'` : ''}`,
     `style-src 'self' 'unsafe-inline'`,
     `img-src 'self' data: blob:`,
     `font-src 'self' data:`,
-    `connect-src 'self'`,
+    `connect-src ${connect}`,
+    `worker-src 'self'`, // 'strict-dynamic' would otherwise block the push notification service worker
     `media-src 'self' blob:`,
     `object-src 'none'`,
     `base-uri 'self'`,
@@ -58,5 +62,5 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!api|_next/static|_next/image|favicon.ico|logo.svg|ath-polyfills.js|.*\\.(?:png|jpg|jpeg|svg|ico|webp|woff2?)$).*)'],
+  matcher: ['/((?!api|_next/static|_next/image|favicon.ico|logo.svg|ath-polyfills.js|OneSignalSDKWorker.js|.*\\.(?:png|jpg|jpeg|svg|ico|webp|woff2?)$).*)'],
 };

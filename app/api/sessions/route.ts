@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { api, ApiError, parseQuery, readJson } from '@/lib/http';
 import { createSession, listForDate, listRange } from '@/lib/team-sessions';
 import { audit } from '@/lib/audit';
+import { notifyWorkout } from '@/lib/push';
 import { sessionInputSchema, ymdSchema } from '@/lib/schemas';
 
 const MAX_RANGE_DAYS = 62;
@@ -22,5 +23,6 @@ export const POST = api({ auth: 'user' }, async ({ req, user }) => {
   const input = await readJson(req, sessionInputSchema);
   const session = await createSession(input, user.id);
   await audit({ id: user.id, username: user.username }, 'session.create', 'team_session', session.id, { date: input.date });
+  notifyWorkout('added', session, user.id); // phones hear about it if it is for today or tomorrow
   return { session };
 });

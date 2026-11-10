@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { api, ApiError, readJson } from '@/lib/http';
 import { copyDate, listForDate } from '@/lib/team-sessions';
 import { audit } from '@/lib/audit';
+import { notifyCopiedDay } from '@/lib/push';
 import { ymdSchema } from '@/lib/schemas';
 
 const schema = z.object({ from: ymdSchema, to: ymdSchema }).strict();
@@ -16,5 +17,6 @@ export const POST = api({ auth: 'user' }, async ({ req, user }) => {
   if (source.length > MAX_COPY) throw new ApiError(400, `That day has more than ${MAX_COPY} sessions`);
   const created = await copyDate(from, to, user.id);
   await audit({ id: user.id, username: user.username }, 'session.copy_day', 'team_session', undefined, { from, to, count: created.length });
+  notifyCopiedDay(to, created, user.id); // one notification for the whole day, not one per team
   return { sessions: created };
 });

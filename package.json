@@ -21,6 +21,7 @@
     "test": "vitest run",
     "test:e2e": "node tests/e2e/flow.mjs",
     "test:browser": "node tests/browser/ui-features.mjs",
+    "test:push-browser": "node tests/browser/push-ui.mjs",
     "create-admin": "node scripts/create-admin.mjs"
   },
   "dependencies": {

@@ -8,11 +8,50 @@
  * It creates a throwaway admin, sessions, TVs and messages, tries to break the security rules, checks that data is
  * encrypted at rest, and deletes everything it created. It refuses to touch the production database.
  */
+import http from 'node:http';
 import { createClient } from '@supabase/supabase-js';
 import bcrypt from 'bcryptjs';
 import { blindIndex, encryptField } from '../../scripts/admin-crypto.mjs';
 
 process.loadEnvFile('.env.local');
+
+/**
+ * Push notification checks (section 9b) need a fake OneSignal. To run them, start the app pointed at this fake:
+ *
+ *   ONESIGNAL_API_URL=http://127.0.0.1:3199 ONESIGNAL_APP_ID=00000000-0000-4000-8000-0000000000aa \
+ *   ONESIGNAL_REST_API_KEY=e2e-test-key RESEND_API_KEY= npm run dev -- -p 3100
+ *   PUSH_MOCK_PORT=3199 npm run test:e2e
+ *
+ * Without PUSH_MOCK_PORT the script only checks the "push is not set up" behaviour.
+ */
+const PUSH_PORT = Number(process.env.PUSH_MOCK_PORT || 0);
+const PUSH_KEY = process.env.ONESIGNAL_REST_API_KEY || 'e2e-test-key';
+const pushHits = [];
+let pushMode = 'ok'; // 'ok' | 'nodevice' | 'error'
+const pushServer = PUSH_PORT
+  ? http
+      .createServer((req, res) => {
+        let raw = '';
+        req.on('data', c => (raw += c));
+        req.on('end', () => {
+          let body = null;
+          try {
+            body = JSON.parse(raw);
+          } catch {
+            /* not JSON */
+          }
+          pushHits.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+          const send = (code, obj) => {
+            res.writeHead(code, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(obj));
+          };
+          if (pushMode === 'nodevice') send(200, { id: '', errors: { invalid_aliases: { external_id: ['x'] } } });
+          else if (pushMode === 'error') send(401, { errors: ['Invalid REST API key'] });
+          else send(200, { id: `mock-${pushHits.length}` });
+        });
+      })
+      .listen(PUSH_PORT, '127.0.0.1')
+  : null;
 
 const BASE = process.env.E2E_BASE ?? 'http://localhost:3100';
 const ORIGIN = new URL(BASE).origin;
@@ -551,6 +590,140 @@ async function main() {
   const claim = (await db.from('ath_digest_log').select('digest_date').eq('digest_date', TODAY)).data ?? [];
   check('a failed send does not leave an "already sent" marker behind', r.status === 200 || claim.length === 0, JSON.stringify(claim));
 
+  section('9b. Push notifications (OneSignal)');
+  r = await anon.post('/api/push/test');
+  check('without a sign-in the push test route is closed (401)', r.status === 401, show(r));
+  if (!pushServer) {
+    r = await admin.post('/api/push/test');
+    check('push not set up -> the test route says so (503 PUSH_NOT_CONFIGURED), nothing crashes', r.status === 503 && r.json?.code === 'PUSH_NOT_CONFIGURED', show(r));
+  } else {
+    const sleep = ms => new Promise(res => setTimeout(res, ms));
+    const waitHit = async (since, pred = () => true, ms = 6000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const hit = pushHits.slice(since).find(pred);
+        if (hit) return hit;
+        await sleep(100);
+      }
+      return null;
+    };
+    const quiet = async since => {
+      await sleep(1500); // notifications go out after the response, so give a wrong one time to show up
+      return pushHits.length === since;
+    };
+    const ids = h => h?.body?.include_aliases?.external_id ?? [];
+    const title = h => h?.body?.headings?.en ?? '';
+    const pushTeam = `Push Team ${stamp}`;
+    const pushBody = { ...sessionBody, team: pushTeam, title: 'Push drill' };
+    const otherId = await insertUser({ username: `e2e.push.${stamp}`, name: 'E2E Push', email: `e2e.push.${stamp}@example.invalid`, password: 'Temp-Pass-1abc', mustChange: false });
+
+    let since = pushHits.length;
+    r = await admin.post('/api/push/test');
+    let hit = await waitHit(since);
+    check('"send me a test" works (200)', r.status === 200 && r.json?.ok === true, show(r));
+    check('the test goes only to the signed-in person, to the right OneSignal app, with the REST key in the header', !!hit && ids(hit).length === 1 && ids(hit)[0] === meId && hit.body.app_id === env.ONESIGNAL_APP_ID && hit.auth === `Key ${PUSH_KEY}` && hit.body.target_channel === 'push', JSON.stringify(hit));
+    check('the REST key never appears in the request body', !!hit && !JSON.stringify(hit.body).includes(PUSH_KEY));
+
+    since = pushHits.length;
+    r = await admin.post('/api/sessions', pushBody);
+    const pid = r.json?.session?.id;
+    if (pid) created.sessions.push(pid);
+    hit = await waitHit(since, h => title(h).includes(pushTeam));
+    check('adding a workout for today notifies the others: "New workout"', r.status === 200 && !!hit && title(hit).startsWith('New workout'), `${show(r)} ${JSON.stringify(hit)}`);
+    check('...everyone but the person who made the change', !!hit && ids(hit).includes(otherId) && !ids(hit).includes(meId), JSON.stringify(ids(hit)));
+    check('...with the topic set so a newer one replaces the older', hit?.body?.web_push_topic === `workout-${pid}`, hit?.body?.web_push_topic);
+
+    since = pushHits.length;
+    r = await admin.post('/api/sessions', { ...pushBody, date: addDays(TODAY, 6) });
+    if (r.json?.session?.id) created.sessions.push(r.json.session.id);
+    check('a workout for next week sends nothing', r.status === 200 && (await quiet(since)), `${pushHits.length - since} sent`);
+
+    since = pushHits.length;
+    r = await admin.put(`/api/sessions/${pid}`, pushBody);
+    check('saving without changing anything sends nothing', r.status === 200 && (await quiet(since)), `${pushHits.length - since} sent`);
+
+    since = pushHits.length;
+    r = await admin.put(`/api/sessions/${pid}`, { ...pushBody, title: 'Push drill v2' });
+    hit = await waitHit(since, h => title(h).includes(pushTeam));
+    check('changing a workout for today: "Workout updated" with the new title', r.status === 200 && !!hit && title(hit).startsWith('Workout updated') && /Push drill v2/.test(hit.body.contents.en), JSON.stringify(hit?.body?.contents));
+
+    since = pushHits.length;
+    r = await admin.put(`/api/sessions/${pid}`, { ...pushBody, title: 'Push drill v2', date: addDays(TODAY, 6) });
+    hit = await waitHit(since, h => title(h).includes(pushTeam));
+    check('moving a workout away from today counts as removed for today', r.status === 200 && !!hit && title(hit).startsWith('Workout removed') && /^Today/.test(hit.body.contents.en), JSON.stringify(hit?.body));
+
+    since = pushHits.length;
+    r = await admin.put(`/api/sessions/${pid}`, { ...pushBody, title: 'Push drill v2', date: tomorrow });
+    hit = await waitHit(since, h => title(h).includes(pushTeam));
+    check('moving it to tomorrow tells people it is on tomorrow', r.status === 200 && !!hit && /^Tomorrow/.test(hit.body.contents.en), JSON.stringify(hit?.body?.contents));
+
+    since = pushHits.length;
+    r = await admin.del(`/api/sessions/${pid}`);
+    hit = await waitHit(since, h => title(h).includes(pushTeam));
+    check('deleting a workout for tomorrow: "Workout removed"', r.status === 200 && !!hit && title(hit).startsWith('Workout removed'), JSON.stringify(hit?.body?.headings));
+
+    since = pushHits.length;
+    r = await admin.post('/api/sessions/copy', { from: TODAY, to: addDays(TODAY, 2) });
+    (r.json?.sessions ?? []).forEach(s => created.sessions.push(s.id));
+    check('copying a day onto a day two days away sends nothing', r.status === 200 && (await quiet(since)), `${pushHits.length - since} sent`);
+
+    since = pushHits.length;
+    r = await admin.post('/api/sessions/copy', { from: TODAY, to: tomorrow });
+    (r.json?.sessions ?? []).forEach(s => created.sessions.push(s.id));
+    await sleep(1500);
+    const copyHits = pushHits.slice(since);
+    check('copying a whole day onto tomorrow sends ONE message, not one per team', r.status === 200 && copyHits.length === 1 && /workouts? added · Tomorrow/.test(title(copyHits[0])), `${copyHits.length} sent: ${copyHits.map(title).join(' | ')}`);
+
+    r = await admin.patch(`/api/users/${otherId}`, { active: false });
+    since = pushHits.length;
+    const quietTeam = `Push Quiet ${stamp}`;
+    r = await admin.post('/api/sessions', { ...pushBody, team: quietTeam });
+    if (r.json?.session?.id) created.sessions.push(r.json.session.id);
+    hit = await waitHit(since, h => title(h).includes(quietTeam));
+    check('deactivated people are not notified', !!hit && !ids(hit).includes(otherId), JSON.stringify(ids(hit)));
+
+    pushMode = 'nodevice';
+    r = await admin.post('/api/push/test');
+    check('nobody has turned notifications on -> the test route explains it (409 NO_DEVICE)', r.status === 409 && r.json?.code === 'NO_DEVICE', show(r));
+
+    pushMode = 'error';
+    r = await admin.post('/api/push/test');
+    check('OneSignal rejecting the request -> a clear error (502), not a crash', r.status === 502 && r.json?.code === 'PUSH_FAILED' && !JSON.stringify(r.json).includes(PUSH_KEY), show(r));
+    since = pushHits.length;
+    r = await admin.post('/api/sessions', { ...pushBody, team: `Push Down ${stamp}` });
+    if (r.json?.session?.id) created.sessions.push(r.json.session.id);
+    const sawDown = await waitHit(since, h => title(h).includes(`Push Down ${stamp}`));
+    check('saving a workout still works when OneSignal is down', r.status === 200 && !!r.json?.session?.id && !!sawDown, show(r));
+    pushMode = 'ok';
+
+    let rl;
+    for (let i = 0; i < 8; i++) {
+      rl = await admin.post('/api/push/test');
+      if (rl.status === 429) break;
+    }
+    check('pressing "send me a test" over and over is rate limited (429)', rl?.status === 429, show(rl));
+
+    // The morning job emails first and pushes after. Email is switched off in this run, so to reach the push step
+    // the daily-email flag is paused for whoever has it on, then put back exactly as it was (even if a check fails).
+    const emailOn = ((await db.from('ath_users').select('id').eq('digest_enabled', true)).data ?? []).map(u => u.id);
+    try {
+      if (emailOn.length) await db.from('ath_users').update({ digest_enabled: false }).in('id', emailOn);
+      since = pushHits.length;
+      r = await anon.get('/api/cron/digest', { origin: false, headers: { Authorization: `Bearer ${env.CRON_SECRET}` } });
+      if (r.status === 200 && !r.json?.skipped) {
+        hit = await waitHit(since, h => title(h) === "Today's workouts");
+        check('the morning job sends the morning notification to every active person', r.json?.push === 'sent' && !!hit && ids(hit).includes(meId) && !ids(hit).includes(otherId) && /sessions?: /.test(hit.body.contents.en), `${show(r)} ${JSON.stringify(hit?.body)}`);
+        since = pushHits.length;
+        r = await anon.get('/api/cron/digest', { origin: false, headers: { Authorization: `Bearer ${env.CRON_SECRET}` } });
+        check('running the morning job a second time sends nothing more (no duplicate notification)', r.status === 200 && r.json?.skipped === 'already sent today' && (await quiet(since)), `${show(r)} ${pushHits.length - since} sent`);
+      } else {
+        check('the morning job runs when nobody has the daily email on', false, show(r));
+      }
+    } finally {
+      if (emailOn.length) await db.from('ath_users').update({ digest_enabled: true }).in('id', emailOn);
+    }
+  }
+
   section('10. Sign out');
   // The cookie that clears the session must carry the same attributes as the one that set it. Browsers ignore a bare
   // "delete" for a __Host- cookie (production), which leaves the person signed in.
@@ -602,6 +775,7 @@ try {
   console.error('\nTest script crashed:', e);
 } finally {
   await cleanup();
+  pushServer?.close();
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

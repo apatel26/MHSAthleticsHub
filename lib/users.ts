@@ -109,6 +109,12 @@ export async function listDigestRecipients(): Promise<PublicUser[]> {
   return ((must(res, 'list digest recipients') ?? []) as UserRow[]).map(toPublic);
 }
 
+/** Ids of everyone who can currently sign in (used to address push notifications). */
+export async function listActiveUserIds(): Promise<string[]> {
+  const res = await db().from('ath_users').select('id').eq('active', true);
+  return ((must(res, 'list active user ids') ?? []) as { id: string }[]).map(r => r.id);
+}
+
 export async function countActiveUsers(): Promise<number> {
   const res = await db().from('ath_users').select('id', { count: 'exact', head: true }).eq('active', true);
   if (res.error) throw new Error('Database error: count users');

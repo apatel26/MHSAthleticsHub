@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { CalendarDays, LayoutDashboard, LogOut, Menu, MessageSquareQuote, Settings, Smartphone, Tv, Users, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch, errorMessage } from '@/components/api';
+import { pushLogout } from '@/components/push';
 
 const NAV = [
   { href: '/dashboard', label: 'Today', icon: LayoutDashboard, exact: true },
@@ -29,6 +30,8 @@ export function DashboardShell({ user, children }: { user: { fullName: string; u
       toast.error(`Could not sign you out: ${errorMessage(err)}. Please try again.`);
       return;
     }
+    // Unlink this device from the account so the next person to sign in here does not get their notifications.
+    await pushLogout();
     // Deliberate full page load: clears all client state after signing out.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = '/login';

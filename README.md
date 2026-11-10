@@ -12,6 +12,8 @@ Weight room timers, daily workouts and schedules for the MHS athletics departmen
   Every TV has its own settings (see "TV settings").
 - **Phones** control the same timer (start, pause, skip, +/-30s). The TV can also be controlled from the TV itself.
 - **Email** (Resend): new people get their login details, and each morning opted-in coaches get that day's workouts.
+- **Push notifications** (OneSignal, optional): phones and computers are told when a workout for today or tomorrow changes,
+  and get the schedule each morning. See "Push notifications".
 
 Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel, Resend.
 
@@ -26,6 +28,7 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Secured API wrapper (CSRF, auth, validation) | `lib/http.ts` |
 | Database schema | `supabase/schema.sql` |
 | Daily email | `app/api/cron/digest/route.ts`, `vercel.json` |
+| Push notifications | `lib/push.ts`, `lib/push-messages.ts`, `app/api/push/test/route.ts`, `components/push.ts`, `components/PushCard.tsx`, `public/OneSignalSDKWorker.js` |
 
 **Sync model.** The server stores each TV's timer as an anchor (which block, and when it began on the *server* clock).
 Every screen works out the exact position from that, so phones and the TV never drift. Screens poll every second while a
@@ -84,6 +87,7 @@ npm run dev                       # http://localhost:3000
 | `SESSION_SECRET` | signs sign-in cookies (64 hex chars, different per environment) |
 | `ENCRYPTION_KEY`, `BLIND_INDEX_SECRET` | field encryption (64 hex chars, different per environment) |
 | `RESEND_API_KEY`, `RESEND_FROM` | email |
+| `ONESIGNAL_APP_ID`, `ONESIGNAL_REST_API_KEY` | push notifications (optional; a separate OneSignal app for production and for preview) |
 | `CRON_SECRET` | authorises the daily email route (Vercel sends it as a Bearer token) |
 | `NEXT_PUBLIC_APP_URL` | public address used in emails (production) |
 
@@ -98,10 +102,22 @@ Generate a secret with `openssl rand -hex 32`.
 npm test                 # unit tests: timer engine, encryption, sessions, passwords
 npm run typecheck && npm run lint && npm run build
 RESEND_API_KEY= npm run dev -- -p 3100     # terminal 1 (email off so no real mail is sent)
-npm run test:e2e                           # terminal 2: 166 checks against the preview database, cleans up after itself
+npm run test:e2e                           # terminal 2: 180+ checks against the preview database, cleans up after itself
 npx playwright install chromium            # once
 npm run test:browser                       # real browser: typing in every box, editor, TV screen, full screen, sign out
 ```
+
+The push notification checks need the app started with a **fake OneSignal** (nothing real is contacted or sent):
+
+```bash
+ONESIGNAL_API_URL=http://127.0.0.1:3199 ONESIGNAL_APP_ID=00000000-0000-4000-8000-0000000000aa \
+ONESIGNAL_REST_API_KEY=e2e-test-key RESEND_API_KEY= npm run dev -- -p 3100     # terminal 1
+PUSH_MOCK_PORT=3199 npm run test:e2e       # terminal 2: also runs section 9b (every trigger, who is told, failures)
+npm run test:push-browser                  # real browser: the Settings card, OneSignal under the security policy, the service worker
+```
+
+Without those variables, `npm run test:e2e` only checks that everything behaves when push is not set up, and
+`PUSH_EXPECT=off npm run test:push-browser` checks the "not set up" screen.
 
 The end-to-end test drives the real app (sign-in, forced password change, people, workouts, TV pairing, timer commands,
 concurrency, encryption at rest, rate limits, CSRF) and refuses to run against production. The browser test types with
@@ -137,6 +153,28 @@ seconds:
   **Quotes** and tick for that TV; there is no built-in quote.
 - **Controls**: whether the TV itself can start/pause/skip, how fast its control bar hides, the **Full screen** button,
   and keeping the screen awake.
+
+## Push notifications
+
+Optional. Without the two OneSignal variables everything below is off and nothing else changes.
+
+- **What people get:** a notification when a workout for **today or tomorrow** is added, changed, moved away or removed
+  (never for the person who made the change; saving without changing anything sends nothing), one message when a whole day is
+  copied onto today or tomorrow, and the **morning schedule**, sent by the same daily job as the email, after it.
+- **Turning it on:** each person opens **Settings → Notifications** on each device and presses **Turn on notifications**. They can
+  send themselves a test, or turn it off for that device. iPhones and iPads must first add the app to the Home Screen
+  (Share → Add to Home Screen) and open it from there (iOS or iPadOS 16.4 or newer).
+- **How phones are found:** after sign-in the browser tells OneSignal "this device belongs to user X" (our user id, nothing
+  else), and the server sends to users, so no device information is stored in our database. Signing out unlinks the device.
+  Deactivated people are no longer sent anything.
+- **Setting it up (once per environment):** in OneSignal create a **Web** app whose site address is exactly the site's address
+  (production: `https://athletics.meridianmediadepartment.com`; the preview address needs its own OneSignal app, because web push
+  is tied to the address). Keep the default service worker file name; the file is already in `public/`. Then add
+  `ONESIGNAL_APP_ID` and `ONESIGNAL_REST_API_KEY` in Vercel (Production for the production app, Preview for the preview app) and redeploy.
+- **Privacy:** a notification contains the team name, day, time and workout title, nothing else. The REST key stays on the server.
+- **Security policy:** only `/dashboard` pages may talk to OneSignal (the login page and the gym TV never do), `worker-src 'self'`
+  is allowed, and `OneSignalSDKWorker.js` is left out of the nonce policy in `proxy.ts` so it can load OneSignal's code.
+- **Not included (would need a small database change):** choosing which kinds of notification each person gets.
 
 ## Gym TV notes (ChromeOS)
 

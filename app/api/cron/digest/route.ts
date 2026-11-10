@@ -3,10 +3,12 @@ import { db } from '@/lib/db';
 import { listForDate, summarize } from '@/lib/team-sessions';
 import { listDigestRecipients } from '@/lib/users';
 import { digestEmail, sendBatchMail } from '@/lib/email';
+import { sendMorningPush } from '@/lib/push';
 import { purgeOldAttempts } from '@/lib/rate-limit';
 import { ymdInTz } from '@/lib/time';
 
-// Called once a morning by Vercel Cron (see vercel.json). Emails each opted-in coach today's workouts.
+// Called once a morning by Vercel Cron (see vercel.json). Emails each opted-in coach today's workouts, then sends
+// the morning push notification to everyone who turned notifications on.
 export const GET = api({ auth: 'cron' }, async () => {
   await purgeOldAttempts();
 
@@ -23,14 +25,17 @@ export const GET = api({ auth: 'cron' }, async () => {
   }
 
   const recipients = await listDigestRecipients();
-  if (recipients.length === 0) return { ok: true, sent: 0 };
-
-  const result = await sendBatchMail(recipients.map(r => ({ to: r.email, ...digestEmail({ name: r.fullName, date: today, sessions }) })));
-  if (!result.ok) {
-    // Release the claim so a manual re-run can try again.
-    await db().from('ath_digest_log').delete().eq('digest_date', today);
-    throw new Error('Daily email failed to send');
+  if (recipients.length > 0) {
+    const result = await sendBatchMail(recipients.map(r => ({ to: r.email, ...digestEmail({ name: r.fullName, date: today, sessions }) })));
+    if (!result.ok) {
+      // Release the claim so a manual re-run can try again.
+      await db().from('ath_digest_log').delete().eq('digest_date', today);
+      throw new Error('Daily email failed to send');
+    }
+    await db().from('ath_digest_log').update({ recipients: recipients.length }).eq('digest_date', today);
   }
-  await db().from('ath_digest_log').update({ recipients: recipients.length }).eq('digest_date', today);
-  return { ok: true, sent: recipients.length };
+
+  // Push comes last, so a retry after an email failure can never send it twice. It never throws.
+  const push = await sendMorningPush(today, sessions.map(s => s.team));
+  return { ok: true, sent: recipients.length, push };
 });

@@ -1,6 +1,8 @@
 import { api, ApiError, readJson } from '@/lib/http';
 import { deleteSession, getSession, updateSession } from '@/lib/team-sessions';
 import { audit } from '@/lib/audit';
+import { notifyWorkout, pushSnapshot } from '@/lib/push';
+import { dayWord, sameWorkout } from '@/lib/push-messages';
 import { idSchema, sessionInputSchema } from '@/lib/schemas';
 
 function parseId(raw: string): string {
@@ -18,14 +20,22 @@ export const GET = api<{ id: string }>({ auth: 'user' }, async ({ params }) => {
 export const PUT = api<{ id: string }>({ auth: 'user' }, async ({ req, params, user }) => {
   const id = parseId(params.id);
   const input = await readJson(req, sessionInputSchema);
+  const before = await pushSnapshot(() => getSession(id));
   const session = await updateSession(id, input);
   await audit({ id: user.id, username: user.username }, 'session.update', 'team_session', id, { date: input.date });
+  // Announce real changes only, and only for today or tomorrow. A workout moved away from those days counts as removed.
+  if (before && !sameWorkout(before, session)) {
+    if (dayWord(session.date)) notifyWorkout('updated', session, user.id);
+    else if (dayWord(before.date)) notifyWorkout('removed', before, user.id);
+  }
   return { session };
 });
 
 export const DELETE = api<{ id: string }>({ auth: 'user' }, async ({ params, user }) => {
   const id = parseId(params.id);
+  const before = await pushSnapshot(() => getSession(id));
   await deleteSession(id);
   await audit({ id: user.id, username: user.username }, 'session.delete', 'team_session', id);
+  if (before) notifyWorkout('removed', before, user.id);
   return { ok: true };
 });

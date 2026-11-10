@@ -38,6 +38,25 @@ export const secrets = {
   cron: () => need('CRON_SECRET'),
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * OneSignal push settings, or null when push is not set up (every push feature then stays off and nothing fails).
+ * Each environment has its own OneSignal app because web push is tied to the site address.
+ * `ONESIGNAL_API_URL` only exists so tests can point at a fake server; it is ignored in production.
+ */
+export function pushConfig(): { appId: string; restKey: string; apiUrl: string } | null {
+  const appId = process.env.ONESIGNAL_APP_ID?.trim();
+  const restKey = process.env.ONESIGNAL_REST_API_KEY?.trim();
+  if (!appId || !restKey) return null;
+  if (!UUID.test(appId)) {
+    console.error('[push] ONESIGNAL_APP_ID is not a valid App ID (it looks like xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx); push is off');
+    return null;
+  }
+  const override = isProduction() ? undefined : process.env.ONESIGNAL_API_URL?.trim();
+  return { appId, restKey, apiUrl: (override || 'https://api.onesignal.com').replace(/\/$/, '') };
+}
+
 /** Public base URL used in emails and links. */
 export function appUrl(): string {
   const explicit = process.env.NEXT_PUBLIC_APP_URL?.trim();
