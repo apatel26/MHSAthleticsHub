@@ -1,12 +1,13 @@
 'use client';
 import type { ReactNode } from 'react';
-import { Clock } from 'lucide-react';
+import { Clock, Users } from 'lucide-react';
 import { StartOnTv, type TvOption } from '@/components/StartOnTv';
 import { formatTime } from '@/lib/time';
 import { formatTotal } from '@/lib/timer/engine';
 import type { SessionSummary } from '@/lib/team-sessions';
 
-export function SessionCard({ s, tvs, actions }: { s: SessionSummary; tvs: TvOption[]; actions?: ReactNode }) {
+/** `coaches` maps a person's id to their name, so each group can show who is in charge of it. */
+export function SessionCard({ s, tvs, actions, coaches }: { s: SessionSummary; tvs: TvOption[]; actions?: ReactNode; coaches?: Record<string, string> }) {
   const shown = s.exercises.slice(0, 5);
   const more = s.exercises.length - shown.length;
   return (
@@ -42,6 +43,16 @@ export function SessionCard({ s, tvs, actions }: { s: SessionSummary; tvs: TvOpt
           ))}
           {more > 0 ? <li className="text-ink-3">+{more} more</li> : null}
         </ul>
+      ) : null}
+      {s.groups.length ? (
+        <div className="mt-3 flex flex-wrap gap-2" data-testid="session-groups">
+          {s.groups.map(g => (
+            <span key={g.id} className="chip !text-[0.78rem]">
+              <Users size={12} /> {g.name}
+              {g.coachIds.length ? `: ${g.coachIds.map(id => coaches?.[id] ?? 'Former coach').join(', ')}` : ' (no coach yet)'}
+            </span>
+          ))}
+        </div>
       ) : null}
       {s.notes ? <p className="mt-3 whitespace-pre-wrap text-sm text-ink-2">{s.notes}</p> : null}
     </article>

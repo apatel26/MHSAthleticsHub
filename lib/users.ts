@@ -1,8 +1,9 @@
 import 'server-only';
 import { db, must } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
-import { blindIndex, decrypt, encrypt } from '@/lib/crypto';
+import { blindIndex, decrypt, decryptJson, encrypt, encryptJson } from '@/lib/crypto';
 import { generateTempPassword, hashPassword, passwordProblem } from '@/lib/password';
+import { overrides, resolvePrefs, type ResolvedPrefs } from '@/lib/notify-prefs';
 import type { PasswordOptions } from '@/lib/schemas';
 
 export interface ResolvedCredentials {
@@ -34,6 +35,7 @@ export const USER_AAD = {
   username: 'ath_users.username',
   fullName: 'ath_users.full_name',
   email: 'ath_users.email',
+  prefs: 'ath_users.notify_prefs',
 } as const;
 
 export interface UserRow {
@@ -50,6 +52,8 @@ export interface UserRow {
   digest_enabled: boolean;
   session_version: number;
   last_login_at: string | null;
+  /** Encrypted notification choices. Undefined/null until the person changes something (or on a database not yet upgraded). */
+  notify_prefs_enc?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -67,8 +71,10 @@ export interface PublicUser {
   createdAt: string;
 }
 
-const USER_SELECT =
-  'id,username_idx,username_enc,full_name_enc,email_enc,email_idx,password_hash,must_change_password,active,theme,digest_enabled,session_version,last_login_at,created_at,updated_at';
+// Every column that exists. Naming them one by one would make EVERY page fail ("page could not be loaded") if the
+// database has not yet been given a newer column such as notify_prefs_enc; with * the site keeps working and the
+// missing column just reads as empty.
+const USER_SELECT = '*';
 
 export const normalizeUsername = (s: string): string => s.trim().toLowerCase();
 export const normalizeEmail = (s: string): string => s.trim().toLowerCase();
@@ -107,6 +113,62 @@ export async function listUsers(): Promise<PublicUser[]> {
 export async function listDigestRecipients(): Promise<PublicUser[]> {
   const res = await db().from('ath_users').select(USER_SELECT).eq('active', true).eq('digest_enabled', true);
   return ((must(res, 'list digest recipients') ?? []) as UserRow[]).map(toPublic);
+}
+
+/**
+ * What this person chose to be told about, by push and by email. Only the choices they changed are stored; the rest
+ * follow the defaults. The long-standing "daily email" switch (digest_enabled) stays the one source of truth for the
+ * morning email, so the old switch and the new list can never disagree.
+ */
+export function getNotifyPrefs(row: UserRow): ResolvedPrefs {
+  let stored: unknown = null;
+  if (row.notify_prefs_enc) {
+    try {
+      stored = decryptJson(row.notify_prefs_enc, USER_AAD.prefs);
+    } catch (e) {
+      console.error('[users] could not read notification choices for', row.id, e instanceof Error ? e.message : e);
+    }
+  }
+  const prefs = resolvePrefs(stored);
+  prefs.events.morning.email = row.digest_enabled;
+  return prefs;
+}
+
+export async function saveNotifyPrefs(id: string, prefs: ResolvedPrefs): Promise<ResolvedPrefs> {
+  const stored = overrides(prefs);
+  // The morning email lives in digest_enabled, so it is kept out of the stored list.
+  const morning = stored.events.morning;
+  if (morning) {
+    delete morning.email;
+    if (morning.push === undefined) delete stored.events.morning;
+  }
+  const res = await db()
+    .from('ath_users')
+    .update({ notify_prefs_enc: encryptJson(stored, USER_AAD.prefs), digest_enabled: prefs.events.morning.email })
+    .eq('id', id)
+    .select(USER_SELECT)
+    .maybeSingle();
+  const row = must(res, 'save notification choices') as UserRow | null;
+  if (!row) throw new ApiError(404, 'User not found');
+  return getNotifyPrefs(row);
+}
+
+export interface NotifyTarget {
+  id: string;
+  name: string;
+  email: string;
+  prefs: ResolvedPrefs;
+}
+
+/** Everyone who can sign in, with their notification choices. Deactivated people are never included. */
+export async function listNotifyTargets(): Promise<NotifyTarget[]> {
+  const res = await db().from('ath_users').select(USER_SELECT).eq('active', true);
+  return ((must(res, 'list notification targets') ?? []) as UserRow[]).map(r => ({
+    id: r.id,
+    name: decrypt(r.full_name_enc, USER_AAD.fullName),
+    email: decrypt(r.email_enc, USER_AAD.email),
+    prefs: getNotifyPrefs(r),
+  }));
 }
 
 /** Ids of everyone who can currently sign in (used to address push notifications). */

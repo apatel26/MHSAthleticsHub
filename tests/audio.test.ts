@@ -31,8 +31,8 @@ describe('volume curve', () => {
 });
 
 describe('beep patterns', () => {
-  it('has all three tones, each sounding for a sensible time', () => {
-    for (const kind of ['tick', 'ten', 'end'] as const) {
+  it('has all four tones, each sounding for a sensible time', () => {
+    for (const kind of ['tick', 'ten', 'end', 'switch'] as const) {
       const notes = TONES[kind];
       expect(notes.length).toBeGreaterThan(0);
       for (const n of notes) {
@@ -51,9 +51,17 @@ describe('beep patterns', () => {
     }
   });
 
-  it('gives the three sounds different pitch or rhythm so they cannot be confused', () => {
+  it('gives the sounds different pitch or rhythm so they cannot be confused', () => {
     const sig = (k: keyof typeof TONES) => TONES[k].map(n => `${n.freq}/${n.at}/${n.duration}`).join('|');
-    expect(new Set([sig('tick'), sig('ten'), sig('end')]).size).toBe(3);
+    expect(new Set([sig('tick'), sig('ten'), sig('end'), sig('switch')]).size).toBe(4);
+  });
+
+  it('makes the "switch groups" alarm long and repeated, so it cannot be missed or mistaken for a timer beep', () => {
+    const notes = TONES.switch;
+    expect(notes.length).toBeGreaterThanOrEqual(6); // three rising pairs
+    const end = Math.max(...notes.map(n => n.at + n.duration));
+    expect(end).toBeGreaterThan(2);
+    expect(Math.min(...notes.map(n => n.freq))).toBeLessThan(Math.max(...notes.map(n => n.freq))); // rises
   });
 
   it('plays notes one after another, never overlapping', () => {

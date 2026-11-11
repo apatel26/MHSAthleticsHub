@@ -1,25 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addDaysYmd, ymdInTz } from '@/lib/time';
 import {
+  assignmentMessage,
   copiedDayMessage,
+  dayLabel,
   dayWord,
+  groupsOfCoach,
+  involvedCoaches,
   morningMessage,
+  passwordMessage,
+  peopleMessage,
+  quoteMessage,
   sameWorkout,
+  switchGroupsMessage,
+  tvStatusMessage,
   workoutChangeMessage,
+  workoutStartedMessage,
   type WorkoutLike,
 } from '@/lib/push-messages';
 
-// next/server's after() only works inside a request, so run the task right away and let the tests wait for it.
-const { pending } = vi.hoisted(() => ({ pending: [] as Promise<unknown>[] }));
+// next/server's after() only works inside a request, so run the task right away.
 vi.mock('next/server', () => ({
   after: (task: () => Promise<unknown>) => {
-    pending.push(task());
+    void task();
   },
 }));
-vi.mock('@/lib/users', () => ({ listActiveUserIds: vi.fn(async () => ['u1', 'u2', 'u3']) }));
 
 import { pushConfig } from '@/lib/env';
-import { interpret, notifyCopiedDay, notifyWorkout, sendMorningPush, sendPush } from '@/lib/push';
+import { interpret, sendPush } from '@/lib/push';
 
 const APP_ID = '12345678-1234-1234-1234-123456789abc';
 const REST_KEY = 'not-a-real-key-tests-only';
@@ -37,7 +45,6 @@ let fetchMock: ReturnType<typeof vi.fn>;
 let errorSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
-  pending.length = 0;
   process.env.ONESIGNAL_APP_ID = APP_ID;
   process.env.ONESIGNAL_REST_API_KEY = REST_KEY;
   delete process.env.ONESIGNAL_API_URL;
@@ -81,7 +88,7 @@ describe('push settings', () => {
   });
 });
 
-describe('who gets told, and what it says', () => {
+describe('wording', () => {
   it('only cares about today and tomorrow', () => {
     expect(dayWord(today)).toBe('Today');
     expect(dayWord(tomorrow)).toBe('Tomorrow');
@@ -90,13 +97,23 @@ describe('who gets told, and what it says', () => {
     expect(workoutChangeMessage('added', workout({ date: addDaysYmd(today, 5) }))).toBeNull();
   });
 
-  it('words added, updated and removed differently and names the day', () => {
-    expect(workoutChangeMessage('added', workout())).toMatchObject({ title: 'New workout · Football', body: 'Today at 3:30 PM: Lower body' });
+  it('labels other days with a short date', () => {
+    expect(dayLabel(today)).toBe('Today');
+    expect(dayLabel('2026-11-18', new Date('2026-11-10T12:00:00Z'))).toBe('Wed, Nov 18');
+  });
+
+  it('words added, updated and removed differently, names the day, and says which kind of event it is', () => {
+    expect(workoutChangeMessage('added', workout())).toMatchObject({ event: 'workoutAdded', title: 'New workout · Football', body: 'Today at 3:30 PM: Lower body' });
     expect(workoutChangeMessage('updated', workout({ date: tomorrow, startTime: null }))).toMatchObject({
+      event: 'workoutChanged',
       title: 'Workout updated · Football',
       body: 'Tomorrow: Lower body',
     });
-    expect(workoutChangeMessage('removed', workout())).toMatchObject({ title: 'Workout removed · Football', body: 'Today: Lower body is no longer scheduled' });
+    expect(workoutChangeMessage('removed', workout())).toMatchObject({
+      event: 'workoutRemoved',
+      title: 'Workout removed · Football',
+      body: 'Today: Lower body is no longer scheduled',
+    });
   });
 
   it('lets a newer message replace an older one for the same workout', () => {
@@ -120,12 +137,71 @@ describe('who gets told, and what it says', () => {
     expect(sameWorkout(workout(), workout({ date: tomorrow }))).toBe(false);
   });
 
+  it('does not call it a "workout change" when only the groups or coaches changed (they have their own message)', () => {
+    const groups = [{ id: 'g1', name: 'Group A', coachIds: ['c1'] }];
+    expect(sameWorkout(workout(), workout({ groups }))).toBe(true);
+  });
+
   it('sums up a copied day in one message and the morning in another', () => {
-    expect(copiedDayMessage(tomorrow, ['Football', 'Volleyball'])).toMatchObject({ title: '2 workouts added · Tomorrow', body: 'Football, Volleyball' });
+    expect(copiedDayMessage(tomorrow, ['Football', 'Volleyball'])).toMatchObject({ event: 'dayCopied', title: '2 workouts added · Tomorrow', body: 'Football, Volleyball' });
     expect(copiedDayMessage(addDaysYmd(today, 9), ['Football'])).toBeNull();
     expect(copiedDayMessage(today, [])).toBeNull();
-    expect(morningMessage(today, ['Football']).body).toBe('1 session: Football');
+    expect(morningMessage(today, ['Football'])).toMatchObject({ event: 'morning', body: '1 session: Football' });
     expect(morningMessage(today, ['A', 'B', 'C', 'D', 'E', 'F', 'G']).body).toBe('7 sessions: A, B, C, D, E +2 more');
+  });
+});
+
+describe('groups and coaches wording', () => {
+  const groups = [
+    { id: 'g1', name: 'Group A', coachIds: ['c1', 'c2'] },
+    { id: 'g2', name: 'Group B', coachIds: ['c2', 'c3'] },
+  ];
+
+  it('finds everyone in charge of a group, once, and which groups each coach has', () => {
+    expect(involvedCoaches({ groups }).sort()).toEqual(['c1', 'c2', 'c3']);
+    expect(involvedCoaches({})).toEqual([]);
+    expect(groupsOfCoach(groups, 'c2')).toEqual(['Group A', 'Group B']);
+    expect(groupsOfCoach(groups, 'c1')).toEqual(['Group A']);
+    expect(groupsOfCoach(groups, 'nobody')).toEqual([]);
+  });
+
+  it('makes the switch alert urgent, loud in its wording, and specific to the coach', () => {
+    const one = switchGroupsMessage('Football', ['Group A']);
+    expect(one).toMatchObject({ event: 'switchGroups', urgent: true, kind: 'switch-groups', path: '/dashboard/control' });
+    expect(one.title).toBe('SWITCH GROUPS NOW · Football');
+    expect(one.body).toBe('Your group (Group A): move to your next station now.');
+    expect(switchGroupsMessage('Football', ['Group A', 'Group B']).body).toBe('Your groups (Group A, Group B): move to your next station now.');
+    expect(switchGroupsMessage('Football', []).body).toBe('move to your next station now.');
+    expect(one.topic).toBeUndefined(); // two presses must be two alerts, never one replacing the other
+  });
+
+  it('tells a coach which workouts they were just put in charge of', () => {
+    const one = assignmentMessage([{ date: today, team: 'Football', startTime: '15:30', groups: ['Group A'] }])!;
+    expect(one).toMatchObject({ event: 'groupAssigned', title: "You're assigned · Football" });
+    expect(one.body).toBe('Today 3:30 PM · Football (Group A)');
+    const many = assignmentMessage([
+      { date: tomorrow, team: 'Track', startTime: null, groups: ['Sprinters'] },
+      { date: today, team: 'Football', startTime: null, groups: ['Group A', 'Group B'] },
+    ])!;
+    expect(many.title).toBe("You're assigned to 2 workouts");
+    expect(many.body.startsWith('Today · Football (Group A, Group B)')).toBe(true); // earliest first
+    expect(assignmentMessage([])).toBeNull();
+  });
+});
+
+describe('other event wording', () => {
+  it('words workout started, TV, people, quote and password notices', () => {
+    expect(workoutStartedMessage('Football', 'Lower body', 'Weight Room', 'Sam Lee')).toMatchObject({
+      event: 'workoutStarted',
+      body: 'Lower body is running on Weight Room, started by Sam Lee.',
+    });
+    expect(workoutStartedMessage('Football', 'Lower body', 'Weight Room', null).body).toBe('Lower body is running on Weight Room.');
+    expect(tvStatusMessage('removed', 'Weight Room', 'Sam Lee')).toMatchObject({ event: 'tvStatus', body: 'Weight Room was removed by Sam Lee.' });
+    expect(tvStatusMessage('connected', 'Weight Room', null).body).toBe('Weight Room is now connected.');
+    expect(peopleMessage('deactivated', 'Alex Kim', 'Sam Lee')).toMatchObject({ event: 'peopleChanged', body: 'Alex Kim was turned off by Sam Lee.' });
+    expect(quoteMessage('added', 'Stay hungry', null)).toMatchObject({ event: 'quotesChanged', body: '“Stay hungry” was added.' });
+    expect(passwordMessage('changed')).toMatchObject({ event: 'passwordChanged', title: 'Your password was changed' });
+    expect(passwordMessage('reset').body).toMatch(/administrator reset/);
   });
 });
 
@@ -146,16 +222,23 @@ describe('talking to OneSignal', () => {
       web_push_topic: 'workout-w1',
     });
     expect(body.url).toMatch(/\/dashboard$/);
+    expect(body.priority).toBeUndefined(); // ordinary messages are not urgent
     expect(JSON.stringify(body)).not.toContain(REST_KEY);
+  });
+
+  it('sends an urgent message at top priority with a short life, no topic, and a tag the open page can recognise', async () => {
+    await sendPush(['c1'], switchGroupsMessage('Football', ['Group A']));
+    const body = bodyOf(0);
+    expect(body.priority).toBe(10);
+    expect(body.ttl).toBe(120);
+    expect(body.web_push_topic).toBeUndefined();
+    expect(body.data).toEqual({ kind: 'switch-groups' });
+    expect(body.headings.en).toBe('SWITCH GROUPS NOW · Football');
   });
 
   it('does nothing, and makes no network call, when push is not set up', async () => {
     delete process.env.ONESIGNAL_REST_API_KEY;
     expect(await sendPush(['u1'], morningMessage(today, ['Football']))).toBe('not_configured');
-    notifyWorkout('added', workout(), 'u1');
-    notifyCopiedDay(today, [{ team: 'Football' }], 'u1');
-    expect(await sendMorningPush(today, ['Football'])).toBe('not_configured');
-    await Promise.all(pending);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -191,33 +274,5 @@ describe('talking to OneSignal', () => {
   it('reports "no device" when nobody has turned notifications on', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: '' }), { status: 200 }));
     expect(await sendPush(['u1'], morningMessage(today, ['A']))).toBe('no_device');
-  });
-});
-
-describe('workout notifications', () => {
-  it('goes to everyone except the person who made the change', async () => {
-    notifyWorkout('updated', workout(), 'u2');
-    await Promise.all(pending);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(bodyOf(0).include_aliases.external_id).toEqual(['u1', 'u3']);
-  });
-
-  it('stays quiet for workouts that are not for today or tomorrow', async () => {
-    notifyWorkout('added', workout({ date: addDaysYmd(today, 4) }), 'u1');
-    await Promise.all(pending);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('sends one message for a whole copied day', async () => {
-    notifyCopiedDay(tomorrow, [{ team: 'Football' }, { team: 'Volleyball' }, { team: 'Track' }], 'u1');
-    await Promise.all(pending);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(bodyOf(0).headings.en).toBe('3 workouts added · Tomorrow');
-  });
-
-  it('sends the morning message to every active person', async () => {
-    expect(await sendMorningPush(today, ['Football', 'Track'])).toBe('sent');
-    expect(bodyOf(0).include_aliases.external_id).toEqual(['u1', 'u2', 'u3']);
-    expect(bodyOf(0).contents.en).toBe('2 sessions: Football, Track');
   });
 });

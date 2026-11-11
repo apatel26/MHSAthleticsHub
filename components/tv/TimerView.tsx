@@ -7,7 +7,12 @@ import { DEFAULT_TV_SETTINGS, TEXT_SCALE, type TvSettings } from '@/lib/tv-setti
 
 const KIND_LABEL: Record<Step['kind'], string> = { prep: 'Get ready', work: 'Work', rest: 'Rest', other: 'Up next' };
 
-function Column({ title, items }: { title?: string; items: ExerciseItem[] }) {
+interface Col {
+  title?: string;
+  items: ExerciseItem[];
+}
+
+function Column({ title, items }: Col) {
   return (
     <div className="min-w-0">
       {title ? <div className="tv-meta mb-[1.2vmin] font-extrabold uppercase tracking-widest !text-accent">{title}</div> : null}
@@ -23,19 +28,44 @@ function Column({ title, items }: { title?: string; items: ExerciseItem[] }) {
   );
 }
 
-/** The big timer: countdown, this block's exercises (per side), what is next, and progress. Follows the TV's settings. */
+/** Which exercises this TV shows for a block, and in how many columns. Follows the TV's "side" setting. */
+export function columnsFor(step: Step | undefined, settings: TvSettings): Col[] {
+  const items = step?.exercises ?? [];
+  const leftItems = items.filter(e => e.side === 'left' || e.side === 'both');
+  const rightItems = items.filter(e => e.side === 'right' || e.side === 'both');
+  const allShared = items.every(e => e.side === 'both');
+  let columns: Col[];
+  if (settings.side === 'left') columns = [{ items: leftItems }];
+  else if (settings.side === 'right') columns = [{ items: rightItems }];
+  else if (allShared) columns = [{ items }];
+  else columns = [{ title: settings.sideNames.left, items: leftItems }, { title: settings.sideNames.right, items: rightItems }];
+  return columns.filter(c => c.items.length > 0);
+}
+
+/** A block that lists many exercises gets smaller type so they all fit. */
+function factorFor(columns: Col[]): number {
+  const biggest = Math.max(0, ...columns.map(c => c.items.length));
+  return biggest <= 1 ? 1 : biggest === 2 ? 0.8 : biggest === 3 ? 0.65 : 0.5;
+}
+
+/**
+ * The big timer: countdown, this block's exercises (per side), what is next, and progress. Follows the TV's settings.
+ * `returnInMs` is set on the TV while "Workout complete" is showing, to say how long until it returns to the idle screen.
+ */
 export function TimerView({
   state,
   now,
   compact = false,
   rightSlot,
   settings = DEFAULT_TV_SETTINGS,
+  returnInMs = null,
 }: {
   state: TimerState;
   now: number;
   compact?: boolean;
   rightSlot?: ReactNode;
   settings?: TvSettings;
+  returnInMs?: number | null;
 }) {
   const pos = resolve(state, now);
   if (!pos) return null;
@@ -62,21 +92,16 @@ export function TimerView({
     workoutRemaining = known ? secs : null;
   }
 
-  // Which exercises does this TV show, and in how many columns?
-  const items = step?.exercises ?? [];
-  const leftItems = items.filter(e => e.side === 'left' || e.side === 'both');
-  const rightItems = items.filter(e => e.side === 'right' || e.side === 'both');
-  const allShared = items.every(e => e.side === 'both');
-  let columns: { title?: string; items: ExerciseItem[] }[] = [];
-  if (settings.side === 'left') columns = [{ items: leftItems }];
-  else if (settings.side === 'right') columns = [{ items: rightItems }];
-  else if (allShared) columns = [{ items }];
-  else columns = [{ title: settings.sideNames.left, items: leftItems }, { title: settings.sideNames.right, items: rightItems }];
-  columns = columns.filter(c => c.items.length > 0);
-  const biggest = Math.max(0, ...columns.map(c => c.items.length));
-  const exFactor = biggest <= 1 ? 1 : biggest === 2 ? 0.8 : biggest === 3 ? 0.65 : 0.5;
+  // This block's exercises, and (shortly before it ends) the next block's.
+  const columns = columnsFor(step, settings);
+  const exFactor = factorFor(columns);
+  const currentHas = columns.length > 0 || (sh.notes && !!step?.notes);
+  const previewOn = settings.nextPreview.enabled && settings.layout !== 'timer';
+  const nextColumns = previewOn && next ? columnsFor(next, settings) : [];
+  const nextFactor = factorFor(nextColumns);
+  const previewOpen = previewOn && !!next && timed && remaining <= settings.nextPreview.seconds * 1000;
 
-  const showExercises = settings.layout !== 'timer' && (columns.length > 0 || (sh.notes && !!step?.notes));
+  const showExercises = settings.layout !== 'timer' && (currentHas || nextColumns.length > 0);
   const style = {
     '--tv-scale': TEXT_SCALE[settings.textScale],
     '--time-factor': settings.layout === 'exercise' ? 0.55 : 1,
@@ -113,16 +138,39 @@ export function TimerView({
 
   if (done) {
     return (
-      <div className={cls} data-phase="done" data-bg={bg} style={style}>
+      <div className={cls} data-phase="done" data-bg={bg} style={style} data-testid="tv-complete">
         {header}
         <div className="tv-fade flex flex-1 flex-col items-center justify-center gap-[2vmin] px-[4vmin] text-center">
           <div className="tv-phase">Workout complete</div>
           <div className="tv-exercise">{state.title}</div>
           <div className="tv-reps">Great work, {state.team}.</div>
+          {returnInMs !== null ? <div className="tv-meta mt-[1vmin]">Back to the home screen in {Math.max(0, Math.ceil(returnInMs / 1000))}s</div> : null}
         </div>
       </div>
     );
   }
+
+  const preview =
+    previewOn && next ? (
+      <div className="tv-preview" data-testid="tv-preview" data-open={previewOpen} aria-hidden={!previewOpen}>
+        <div>
+          {currentHas ? <div className="tv-divider mt-[2.6vmin]" /> : null}
+          <div className="tv-preview-body pt-[2.2vmin]" style={{ '--ex-factor': nextFactor, '--ex-shrink': 0.62 } as CSSProperties}>
+            <div className="tv-meta mb-[1.2vmin] font-extrabold uppercase tracking-widest !text-ink">
+              <span className="!text-accent">Next</span> · {next.label || KIND_LABEL[next.kind]}
+              {!next.manual ? ` · ${formatTotal(next.seconds)}` : ''}
+            </div>
+            {nextColumns.length > 0 ? (
+              <div className={`grid gap-[3vmin] ${nextColumns.length > 1 ? 'grid-cols-2' : ''}`}>
+                {nextColumns.map((c, i) => (
+                  <Column key={i} title={c.title} items={c.items} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    ) : null;
 
   return (
     <div className={cls} data-phase={step.kind} data-bg={bg} style={style}>
@@ -148,13 +196,18 @@ export function TimerView({
         </section>
 
         {showExercises ? (
-          <section className="tv-fade min-w-0 border-l-[0.8vmin] pl-[3vmin]" style={{ borderColor: 'var(--phase)' }} key={`ex-${pos.index}`}>
-            <div className={`grid gap-[3vmin] ${columns.length > 1 ? 'grid-cols-2' : ''}`}>
-              {columns.map((c, i) => (
-                <Column key={i} title={c.title} items={c.items} />
-              ))}
-            </div>
-            {sh.notes && step.notes ? <div className="tv-notes mt-[2vmin] break-words">{step.notes}</div> : null}
+          <section className="tv-promote min-w-0 border-l-[0.8vmin] pl-[3vmin]" style={{ borderColor: 'var(--phase)' }} key={`ex-${pos.index}`}>
+            {currentHas ? (
+              <div className="tv-ex-main" style={{ '--ex-shrink': previewOpen ? 0.72 : 1 } as CSSProperties}>
+                <div className={`grid gap-[3vmin] ${columns.length > 1 ? 'grid-cols-2' : ''}`}>
+                  {columns.map((c, i) => (
+                    <Column key={i} title={c.title} items={c.items} />
+                  ))}
+                </div>
+                {sh.notes && step.notes ? <div className="tv-notes mt-[2vmin] break-words">{step.notes}</div> : null}
+              </div>
+            ) : null}
+            {preview}
           </section>
         ) : null}
       </main>

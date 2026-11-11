@@ -17,7 +17,8 @@ export async function buildTvInfo(): Promise<TvInfoPayload> {
   return {
     serverNow: Date.now(),
     today,
-    sessions: sessions.map(summarize),
+    // The TV never needs to know which coach is in which group, so that part is left out.
+    sessions: sessions.map(s => ({ ...summarize(s), groups: [] })),
     messages: messages.map(m => ({ id: m.id, kind: m.kind, text: m.text, author: m.author })),
   };
 }

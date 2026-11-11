@@ -3,16 +3,18 @@ import { db, must } from '@/lib/db';
 import { ApiError } from '@/lib/errors';
 import { decrypt, decryptJson, decryptOpt, encrypt, encryptJson, encryptOpt } from '@/lib/crypto';
 import type { PlanNode } from '@/lib/timer/engine';
+import type { SessionGroup } from '@/lib/session-summary';
 
 // The summary type and function are shared with the browser, so they live in an isomorphic module.
 export { summarize } from '@/lib/session-summary';
-export type { ExerciseLine, SessionSummary } from '@/lib/session-summary';
+export type { ExerciseLine, SessionGroup, SessionSummary } from '@/lib/session-summary';
 
 const AAD = {
   team: 'ath_team_sessions.team',
   title: 'ath_team_sessions.title',
   notes: 'ath_team_sessions.notes',
   plan: 'ath_team_sessions.plan',
+  groups: 'ath_team_sessions.groups',
 } as const;
 
 interface Row {
@@ -23,11 +25,14 @@ interface Row {
   title_enc: string;
   notes_enc: string | null;
   plan_enc: string;
+  /** Encrypted groups and their coaches. Undefined/null when there are none (or the database has not been upgraded yet). */
+  groups_enc?: string | null;
   created_at: string;
   updated_at: string;
 }
 
-const SELECT = 'id,entry_date,start_time,team_enc,title_enc,notes_enc,plan_enc,created_at,updated_at';
+// Every column that exists, so a database that has not yet been given groups_enc keeps working (it just shows no groups).
+const SELECT = '*';
 
 export interface TeamSession {
   id: string;
@@ -38,6 +43,8 @@ export interface TeamSession {
   title: string;
   notes: string;
   plan: PlanNode[];
+  /** Groups of athletes and the coaches in charge of each. Empty when the workout has none. */
+  groups: SessionGroup[];
   createdAt: string;
   updatedAt: string;
 }
@@ -49,6 +56,7 @@ export interface SessionInput {
   title: string;
   notes: string;
   plan: PlanNode[];
+  groups: SessionGroup[];
 }
 
 function toSession(row: Row): TeamSession {
@@ -60,6 +68,7 @@ function toSession(row: Row): TeamSession {
     title: decrypt(row.title_enc, AAD.title),
     notes: decryptOpt(row.notes_enc, AAD.notes) ?? '',
     plan: decryptJson<PlanNode[]>(row.plan_enc, AAD.plan),
+    groups: row.groups_enc ? decryptJson<SessionGroup[]>(row.groups_enc, AAD.groups) : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -99,16 +108,37 @@ function toColumns(input: SessionInput) {
     title_enc: encrypt(input.title.trim(), AAD.title),
     notes_enc: encryptOpt(input.notes.trim(), AAD.notes),
     plan_enc: encryptJson(input.plan, AAD.plan),
+    groups_enc: input.groups.length ? encryptJson(input.groups, AAD.groups) : null,
   };
 }
 
+/**
+ * A database that has not yet been given the groups column rejects it by name. Saving a workout is core work and must
+ * never stop because of a missed upgrade step, so in that case the workout is saved without its groups (and the log says
+ * to run supabase/schema.sql).
+ */
+function lacksGroupsColumn(error: { code?: string; message?: string } | null): boolean {
+  return !!error && (error.code === 'PGRST204' || error.code === '42703') && (error.message ?? '').includes('groups_enc');
+}
+
+function withoutGroups<T extends { groups_enc?: unknown }>(cols: T): Omit<T, 'groups_enc'> {
+  const rest = { ...cols };
+  delete rest.groups_enc;
+  console.error('[sessions] the database has no groups_enc column yet: saving without groups. Run supabase/schema.sql.');
+  return rest;
+}
+
 export async function createSession(input: SessionInput, userId: string): Promise<TeamSession> {
-  const res = await db().from('ath_team_sessions').insert({ ...toColumns(input), created_by: userId }).select(SELECT).single();
+  const cols = toColumns(input);
+  let res = await db().from('ath_team_sessions').insert({ ...cols, created_by: userId }).select(SELECT).single();
+  if (lacksGroupsColumn(res.error)) res = await db().from('ath_team_sessions').insert({ ...withoutGroups(cols), created_by: userId }).select(SELECT).single();
   return toSession(must(res, 'create session') as Row);
 }
 
 export async function updateSession(id: string, input: SessionInput): Promise<TeamSession> {
-  const res = await db().from('ath_team_sessions').update(toColumns(input)).eq('id', id).select(SELECT).maybeSingle();
+  const cols = toColumns(input);
+  let res = await db().from('ath_team_sessions').update(cols).eq('id', id).select(SELECT).maybeSingle();
+  if (lacksGroupsColumn(res.error)) res = await db().from('ath_team_sessions').update(withoutGroups(cols)).eq('id', id).select(SELECT).maybeSingle();
   const row = must(res, 'update session') as Row | null;
   if (!row) throw new ApiError(404, 'Session not found');
   return toSession(row);
@@ -125,7 +155,7 @@ export async function copyDate(from: string, to: string, userId: string): Promis
   const source = await listForDate(from);
   const created: TeamSession[] = [];
   for (const s of source) {
-    created.push(await createSession({ date: to, startTime: s.startTime, team: s.team, title: s.title, notes: s.notes, plan: s.plan }, userId));
+    created.push(await createSession({ date: to, startTime: s.startTime, team: s.team, title: s.title, notes: s.notes, plan: s.plan, groups: s.groups }, userId));
   }
   return created;
 }

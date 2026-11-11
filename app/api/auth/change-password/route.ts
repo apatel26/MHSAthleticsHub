@@ -4,6 +4,7 @@ import { findById, setPassword } from '@/lib/users';
 import { hashPassword, passwordProblem, verifyPassword } from '@/lib/password';
 import { assertNotLimited, clearFailures, recordAttempt } from '@/lib/rate-limit';
 import { startSession } from '@/lib/auth';
+import { notifyPassword } from '@/lib/notify';
 import { audit } from '@/lib/audit';
 
 const schema = z
@@ -30,5 +31,6 @@ export const POST = api({ auth: 'user', allowPasswordChange: true }, async ({ re
   const updated = await setPassword(user.id, await hashPassword(newPassword), false);
   await startSession(updated);
   await audit({ id: user.id, username: user.username }, 'auth.change_password');
+  notifyPassword('changed', user.id); // a security notice, in case it was not them
   return { ok: true };
 });

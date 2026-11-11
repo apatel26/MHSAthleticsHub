@@ -125,8 +125,10 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 
 .tv-time { font-weight: 800; line-height: 0.9; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; font-size: 26vmin; font-size: clamp(4rem, calc(27vmin * var(--tv-scale, 1) * var(--time-factor, 1)), 60rem); }
 .tv-phase { font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; color: var(--phase); font-size: 4.2vmin; font-size: clamp(1rem, calc(4.2vmin * var(--tv-scale, 1)), 9rem); }
-.tv-exercise { font-weight: 800; line-height: 1.02; letter-spacing: -0.02em; font-size: 8.5vmin; font-size: clamp(1.4rem, calc(9vmin * var(--tv-scale, 1) * var(--ex-factor, 1)), 18rem); }
-.tv-reps { font-weight: 800; color: var(--accent); line-height: 1.05; font-size: 7.5vmin; font-size: clamp(1.2rem, calc(7.5vmin * var(--tv-scale, 1) * var(--ex-factor, 1)), 16rem); }
+/* --ex-shrink is a registered number so the browser can animate it: the exercise text glides smaller instead of jumping. */
+@property --ex-shrink { syntax: '<number>'; inherits: true; initial-value: 1; }
+.tv-exercise { font-weight: 800; line-height: 1.02; letter-spacing: -0.02em; font-size: 8.5vmin; font-size: clamp(1.4rem, calc(9vmin * var(--tv-scale, 1) * var(--ex-factor, 1) * var(--ex-shrink, 1)), 18rem); }
+.tv-reps { font-weight: 800; color: var(--accent); line-height: 1.05; font-size: 7.5vmin; font-size: clamp(1.2rem, calc(7.5vmin * var(--tv-scale, 1) * var(--ex-factor, 1) * var(--ex-shrink, 1)), 16rem); }
 .tv-notes { color: var(--text-2); font-size: 3.4vmin; font-size: clamp(1rem, calc(3.4vmin * var(--tv-scale, 1)), 7rem); }
 .tv-meta { color: var(--text-2); font-size: 2.6vmin; font-size: clamp(0.8rem, calc(2.6vmin * var(--tv-scale, 1)), 5rem); }
 .tv-urgent { color: var(--danger); }
@@ -134,7 +136,33 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 @keyframes tvpulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.03); } }
 .tv-fade { animation: tvfade 0.6s ease both; }
 @keyframes tvfade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .tv-urgent, .tv-fade { animation: none; } }
+
+/* The next block arrives: its text grows up from the "next" spot into the main spot. */
+.tv-promote { animation: tvpromote 0.9s cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: left top; }
+@keyframes tvpromote { from { opacity: 0.3; transform: translateY(14vmin) scale(0.72); } to { opacity: 1; transform: none; } }
+
+/* Shortly before a block ends: the current exercises shrink and slide up, a divider draws in, and the next block rises underneath. */
+.tv-ex-main { transition: --ex-shrink 0.9s cubic-bezier(0.22, 1, 0.36, 1); }
+.tv-preview { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.9s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.6s ease 0.15s; }
+.tv-preview[data-open='true'] { grid-template-rows: 1fr; opacity: 1; }
+.tv-preview > div { min-height: 0; overflow: hidden; }
+.tv-divider { height: 0.8vmin; min-height: 4px; border-radius: 999px; background: var(--phase); transform: scaleX(0); transform-origin: left center; transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.1s; }
+.tv-preview[data-open='true'] .tv-divider { transform: scaleX(1); }
+.tv-preview-body { opacity: 0; transform: translateY(4vmin); transition: opacity 0.7s ease 0.3s, transform 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.2s; }
+.tv-preview[data-open='true'] .tv-preview-body { opacity: 1; transform: none; }
+
+/* The big "Full screen" button gently glows so nobody can miss it. */
+.tv-attention { animation: tvattention 2.4s ease-in-out infinite; }
+@keyframes tvattention { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50% { box-shadow: 0 0 0 1.6vmin color-mix(in srgb, var(--accent) 0%, transparent); } }
+
+/* "Switch groups" banner across the TV. */
+.tv-switch { animation: tvswitch 0.9s ease-in-out infinite alternate; }
+@keyframes tvswitch { from { transform: scale(1); } to { transform: scale(1.04); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-urgent, .tv-fade, .tv-promote, .tv-attention, .tv-switch { animation: none; }
+  .tv-ex-main, .tv-preview, .tv-divider, .tv-preview-body { transition: none; }
+}
 
 /* Compact variant: the same timer inside a card (phone remote), sized by its container instead of the whole screen. */
 .tv-compact { min-height: 0; border: 1px solid var(--border); border-radius: 1rem; }

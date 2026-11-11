@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, Volume2, VolumeX, WifiOff } from 'lucide-react';
+import { ArrowLeftRight, Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, Volume2, VolumeX, WifiOff } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, PageHeader, Spinner } from '@/components/ui';
 import type { TvOption } from '@/components/StartOnTv';
@@ -121,6 +121,7 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
   const { feed, serverNow, send } = useTvFeed({ kind: 'user', tvId: tv.id });
   useTick(250);
   const [busy, setBusy] = useState(false);
+  const [switching, setSwitching] = useState(false);
 
   const state = feed.state;
   const idle = state.status === 'idle';
@@ -137,6 +138,27 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
       toast.error(errorMessage(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  // The workout that is running, if it is one of today's: its groups say how many coaches the alert will reach.
+  const runningSession = sessions.find(s => s.id === state.sessionId);
+  const coachCount = new Set((runningSession?.groups ?? []).flatMap(g => g.coachIds)).size;
+
+  /** Flashes SWITCH GROUPS on the TV and sends an urgent alert to the coaches of this workout's groups. */
+  async function switchGroups() {
+    if (switching) return;
+    setSwitching(true);
+    try {
+      const r = await apiFetch<{ assigned: number; notified: number; push: boolean }>(`/api/tvs/${tv.id}/switch-groups`, { method: 'POST' });
+      if (r.assigned === 0) toast("The TV is flashing. No coaches are assigned to this workout's groups yet, so nobody else was alerted.");
+      else if (!r.push) toast('The TV is flashing. Push notifications are not set up on this site, so no phones were alerted.');
+      else if (r.notified === 0) toast('The TV is flashing. The coaches in charge have this alert turned off.');
+      else toast.success(`Alerted ${r.notified} coach${r.notified === 1 ? '' : 'es'} and flashed the TV.`);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setTimeout(() => setSwitching(false), 3000); // a short pause, so a double tap cannot alert everyone twice
     }
   }
 
@@ -178,6 +200,27 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
       ) : (
         <TimerView state={state} now={now} compact />
       )}
+
+      {!idle ? (
+        <div>
+          <button
+            className="btn btn-lg w-full !min-h-[4.25rem] !text-lg font-extrabold"
+            style={{ background: 'var(--warning)', color: '#000' }}
+            onClick={switchGroups}
+            disabled={switching}
+            data-testid="switch-groups"
+          >
+            {switching ? <Spinner /> : <ArrowLeftRight size={22} />} Switch groups
+          </button>
+          <p className="mt-1.5 text-xs text-ink-3">
+            {coachCount > 0
+              ? `Flashes the TV and alerts the ${coachCount} coach${coachCount === 1 ? '' : 'es'} in charge of this workout's groups.`
+              : runningSession
+                ? 'This workout has no groups with coaches yet, so this only flashes the TV. Add them under Schedule, Edit.'
+                : "Flashes the TV and alerts the coaches in charge of this workout's groups."}
+          </p>
+        </div>
+      ) : null}
 
       {!idle ? (
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">

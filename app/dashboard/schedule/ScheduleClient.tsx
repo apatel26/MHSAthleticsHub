@@ -5,10 +5,11 @@ import { CalendarPlus, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2 } f
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, Field, Modal, PageHeader, Spinner } from '@/components/ui';
 import { PlanEditor, cleanPlan, newBlock, normalizePlan, planProblem } from '@/components/PlanEditor';
+import { GroupsEditor } from '@/components/GroupsEditor';
 import { SessionCard } from '@/components/SessionCard';
 import type { TvOption } from '@/components/StartOnTv';
 import { addDaysYmd, formatYmdLong, isYmd, startOfWeekYmd } from '@/lib/time';
-import { summarize } from '@/lib/session-summary';
+import { summarize, type SessionGroup } from '@/lib/session-summary';
 import type { PlanNode } from '@/lib/timer/engine';
 import type { TeamSession } from '@/lib/team-sessions';
 
@@ -20,9 +21,10 @@ interface EditorState {
   title: string;
   notes: string;
   plan: PlanNode[];
+  groups: SessionGroup[];
 }
 
-const blank = (date: string): EditorState => ({ id: null, date, startTime: '', team: '', title: '', notes: '', plan: [newBlock('work')] });
+const blank = (date: string): EditorState => ({ id: null, date, startTime: '', team: '', title: '', notes: '', plan: [newBlock('work')], groups: [] });
 const fromSession = (s: TeamSession, asCopy: boolean): EditorState => ({
   id: asCopy ? null : s.id,
   date: s.date,
@@ -31,6 +33,7 @@ const fromSession = (s: TeamSession, asCopy: boolean): EditorState => ({
   title: asCopy ? `${s.title} (copy)` : s.title,
   notes: s.notes,
   plan: normalizePlan(s.plan),
+  groups: (s.groups ?? []).map(g => ({ ...g, coachIds: [...g.coachIds] })),
 });
 
 function dayParts(ymd: string): { dow: string; day: number } {
@@ -39,7 +42,16 @@ function dayParts(ymd: string): { dow: string; day: number } {
   return { dow: dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }), day: d };
 }
 
-export function ScheduleClient({ today, initialSessions, tvs }: { today: string; initialSessions: TeamSession[]; tvs: TvOption[] }) {
+/** Everyone who has an account; only the active ones can be put in charge of a group. */
+export interface Person {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
+export function ScheduleClient({ today, initialSessions, tvs, people }: { today: string; initialSessions: TeamSession[]; tvs: TvOption[]; people: Person[] }) {
+  const coaches = people.filter(p => p.active).map(p => ({ id: p.id, name: p.name }));
+  const coachNames = Object.fromEntries(people.map(p => [p.id, p.name]));
   const [date, setDate] = useState(today);
   const [week, setWeek] = useState<TeamSession[]>(initialSessions);
   const [loading, setLoading] = useState(false);
@@ -85,6 +97,9 @@ export function ScheduleClient({ today, initialSessions, tvs }: { today: string;
     if (!isYmd(editor.date)) return void toast.error('Choose a valid date.');
     const problem = planProblem(plan);
     if (problem) return void toast.error(problem);
+    const groups = editor.groups.map(g => ({ ...g, name: g.name.trim() }));
+    if (groups.some(g => !g.name)) return void toast.error('Give each group a name, or remove it.');
+    if (new Set(groups.map(g => g.name.toLowerCase())).size !== groups.length) return void toast.error('Give each group a different name.');
 
     setSaving(true);
     try {
@@ -95,6 +110,7 @@ export function ScheduleClient({ today, initialSessions, tvs }: { today: string;
         title: editor.title.trim(),
         notes: editor.notes.trim(),
         plan,
+        groups,
       };
       if (editor.id) await apiFetch(`/api/sessions/${editor.id}`, { method: 'PUT', body });
       else await apiFetch('/api/sessions', { body });
@@ -231,6 +247,7 @@ export function ScheduleClient({ today, initialSessions, tvs }: { today: string;
             <SessionCard
               key={s.id}
               s={summarize(s)}
+              coaches={coachNames}
               tvs={tvs}
               actions={
                 <>
@@ -281,6 +298,8 @@ export function ScheduleClient({ today, initialSessions, tvs }: { today: string;
             <Field label="Notes for coaches (optional)">
               <textarea className="input min-h-[4.5rem]" value={editor.notes} maxLength={2000} onChange={e => set({ notes: e.target.value })} />
             </Field>
+
+            <GroupsEditor value={editor.groups} onChange={groups => set({ groups })} coaches={coaches} />
 
             <PlanEditor value={editor.plan} onChange={plan => set({ plan })} />
 

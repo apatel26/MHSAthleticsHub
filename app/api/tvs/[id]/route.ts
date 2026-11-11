@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { api, ApiError, readJson } from '@/lib/http';
 import { deleteTv, getTv, renameTv } from '@/lib/tv';
 import { audit } from '@/lib/audit';
+import { notifyTv } from '@/lib/notify';
 import { idSchema } from '@/lib/schemas';
 
 const schema = z.object({ name: z.string().trim().min(1, 'Enter a name').max(60) }).strict();
@@ -22,7 +23,9 @@ export const PATCH = api<{ id: string }>({ auth: 'user' }, async ({ req, params,
 
 export const DELETE = api<{ id: string }>({ auth: 'user' }, async ({ params, user }) => {
   const id = parseId(params.id);
+  const tv = await getTv(id); // its name, for the notice, before it is gone
   await deleteTv(id);
   await audit({ id: user.id, username: user.username }, 'tv.delete', 'tv', id);
+  if (tv) notifyTv('removed', tv.name, user);
   return { ok: true };
 });

@@ -1,6 +1,7 @@
 import { api, ApiError, readJson } from '@/lib/http';
 import { findById, resolveCredentials, setPassword, toPublic } from '@/lib/users';
 import { loginEmail, sendMail } from '@/lib/email';
+import { notifyPassword } from '@/lib/notify';
 import { audit } from '@/lib/audit';
 import { idSchema, passwordOptionsSchema } from '@/lib/schemas';
 
@@ -29,5 +30,6 @@ export const POST = api<{ id: string }>({ auth: 'user' }, async ({ req, params, 
     emailRequested: opts.emailLogin,
     emailSent,
   });
+  if (!opts.emailLogin) notifyPassword('reset', id.data); // the login email already tells them; otherwise a security notice does
   return { emailRequested: opts.emailLogin, emailSent, ...(opts.mode === 'temp' ? { tempPassword: cred.password } : {}) };
 });

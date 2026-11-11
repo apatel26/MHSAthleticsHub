@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { api, ApiError, readJson } from '@/lib/http';
-import { deleteMessage, updateMessage } from '@/lib/messages';
+import { deleteMessage, listMessages, updateMessage } from '@/lib/messages';
+import { notifyEnabled, notifyQuote } from '@/lib/notify';
 import { audit } from '@/lib/audit';
 import { idSchema } from '@/lib/schemas';
 
@@ -30,7 +31,9 @@ export const PATCH = api<{ id: string }>({ auth: 'user' }, async ({ req, params,
 
 export const DELETE = api<{ id: string }>({ auth: 'user' }, async ({ params, user }) => {
   const id = parseId(params.id);
+  const before = notifyEnabled() ? (await listMessages()).find(m => m.id === id) : undefined; // its text, for the notice, before it is gone
   await deleteMessage(id);
   await audit({ id: user.id, username: user.username }, 'message.delete', 'message', id);
+  if (before) notifyQuote('removed', before.text, user);
   return { ok: true };
 });

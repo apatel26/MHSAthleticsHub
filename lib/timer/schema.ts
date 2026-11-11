@@ -66,6 +66,7 @@ export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('prev') }).strict(),
   z.object({ type: z.literal('restart') }).strict(),
   z.object({ type: z.literal('add'), seconds: z.number().int().min(-3600).max(3600) }).strict(),
+  z.object({ type: z.literal('switch') }).strict(),
   z.object({ type: z.literal('stop') }).strict(),
 ]);
 

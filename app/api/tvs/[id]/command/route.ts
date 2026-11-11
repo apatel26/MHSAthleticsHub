@@ -1,5 +1,6 @@
 import { api, ApiError, readJson } from '@/lib/http';
-import { sendCommand } from '@/lib/tv';
+import { getTv, sendCommand } from '@/lib/tv';
+import { notifyEnabled, notifyStarted } from '@/lib/notify';
 import { audit } from '@/lib/audit';
 import { idSchema } from '@/lib/schemas';
 import { commandSchema } from '@/lib/timer/schema';
@@ -12,6 +13,10 @@ export const POST = api<{ id: string }>({ auth: 'user' }, async ({ req, params, 
   const state = await sendCommand(id.data, cmd);
   if (cmd.type === 'start' || cmd.type === 'stop') {
     await audit({ id: user.id, username: user.username }, `timer.${cmd.type}`, 'tv', id.data);
+  }
+  if (cmd.type === 'start' && notifyEnabled()) {
+    const tv = await getTv(id.data).catch(() => null); // never let a notification problem stop the workout from starting
+    notifyStarted(state.team, state.title, tv?.name ?? 'the TV', user);
   }
   return { serverNow: Date.now(), state };
 });

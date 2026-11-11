@@ -4,6 +4,7 @@ import { CalendarPlus, Smartphone, Tv } from 'lucide-react';
 import { requireUserPage } from '@/lib/auth';
 import { listForDate, summarize } from '@/lib/team-sessions';
 import { listTvs } from '@/lib/tv';
+import { listUsers } from '@/lib/users';
 import { APP_TZ, formatYmdLong, ymdInTz } from '@/lib/time';
 import { PageHeader, EmptyState } from '@/components/ui';
 import { SessionCard } from '@/components/SessionCard';
@@ -19,8 +20,9 @@ function greeting(): string {
 export default async function TodayPage() {
   const user = await requireUserPage();
   const today = ymdInTz();
-  const [sessions, tvs] = await Promise.all([listForDate(today), listTvs()]);
+  const [sessions, tvs, users] = await Promise.all([listForDate(today), listTvs(), listUsers()]);
   const summaries = sessions.map(summarize);
+  const coachNames = Object.fromEntries(users.map(u => [u.id, u.fullName]));
   const tvOptions = tvs.map(t => ({ id: t.id, name: t.name, paired: t.paired, online: t.online }));
   const first = user.fullName.split(' ')[0] || user.fullName;
 
@@ -56,7 +58,7 @@ export default async function TodayPage() {
         ) : (
           <div className="grid gap-4">
             {summaries.map(s => (
-              <SessionCard key={s.id} s={s} tvs={tvOptions} />
+              <SessionCard key={s.id} s={s} tvs={tvOptions} coaches={coachNames} />
             ))}
           </div>
         )}

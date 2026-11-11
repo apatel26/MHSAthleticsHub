@@ -11,9 +11,12 @@ Weight room timers, daily workouts and schedules for the MHS athletics departmen
   seconds. When nothing is running it shows the clock, today's workouts and the quotes you picked for that TV.
   Every TV has its own settings (see "TV settings").
 - **Phones** control the same timer (start, pause, skip, +/-30s). The TV can also be controlled from the TV itself.
-- **Email** (Resend): new people get their login details, and each morning opted-in coaches get that day's workouts.
-- **Push notifications** (OneSignal, optional): phones and computers are told when a workout for today or tomorrow changes,
-  and get the schedule each morning. See "Push notifications".
+- **Groups and coaches:** a workout can be split into named groups (Group A, Group B...) with one or several coaches in
+  charge of each. A **Switch groups** button on the phone Remote flashes the TV, sounds a loud alarm there, and sends an
+  urgent notification to the coaches of that workout's groups, and to nobody else. See "Groups and Switch groups".
+- **Notifications, your choice** (email through Resend, push through OneSignal): every person chooses, for each kind of
+  message, push, email, both or neither (Settings, Notifications). Workout changes, the morning schedule, being put in a
+  group, the urgent switch alert, TVs, people, quotes and password notices are all on the list. See "Notifications".
 
 Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel, Resend.
 
@@ -28,7 +31,10 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Secured API wrapper (CSRF, auth, validation) | `lib/http.ts` |
 | Database schema | `supabase/schema.sql` |
 | Daily email | `app/api/cron/digest/route.ts`, `vercel.json` |
-| Push notifications | `lib/push.ts`, `lib/push-messages.ts`, `app/api/push/test/route.ts`, `components/push.ts`, `components/PushCard.tsx`, `public/OneSignalSDKWorker.js` |
+| Who gets which message (push and email) | `lib/notify.ts`, `lib/notify-prefs.ts` (the list of events and each person's choices), `lib/push-messages.ts` (the wording) |
+| Push transport (OneSignal) | `lib/push.ts`, `app/api/push/test/route.ts`, `components/push.ts`, `components/PushCard.tsx`, `public/OneSignalSDKWorker.js` |
+| Notification choices screen | `components/NotificationsCard.tsx`, `app/api/me/notifications/route.ts`, `app/api/me/test-email/route.ts` |
+| Groups, Switch groups | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts` |
 
 **Sync model.** The server stores each TV's timer as an anchor (which block, and when it began on the *server* clock).
 Every screen works out the exact position from that, so phones and the TV never drift. Screens poll every second while a
@@ -69,7 +75,10 @@ cp .env.example .env.local        # then fill it in (see below)
 npm run dev                       # http://localhost:3000
 ```
 
-1. Run `supabase/schema.sql` in the Supabase SQL editor of each database (safe to run more than once).
+1. Run `supabase/schema.sql` in the Supabase SQL editor of each database (safe to run more than once). Run it again on
+   **production before promoting** whenever the app gains new columns (the notification and groups update adds
+   `ath_users.notify_prefs_enc` and `ath_team_sessions.groups_enc`). Until then the site still loads, but saving a workout or
+   notification choices will fail.
 2. Create the first admin (prints a temporary password once):
    ```bash
    npm run create-admin -- --username=admin --name="Your Name" --email=you@example.com
@@ -102,7 +111,7 @@ Generate a secret with `openssl rand -hex 32`.
 npm test                 # unit tests: timer engine, encryption, sessions, passwords
 npm run typecheck && npm run lint && npm run build
 RESEND_API_KEY= npm run dev -- -p 3100     # terminal 1 (email off so no real mail is sent)
-npm run test:e2e                           # terminal 2: 180+ checks against the preview database, cleans up after itself
+npm run test:e2e                           # terminal 2: 210+ checks against the preview database, cleans up after itself
 npx playwright install chromium            # once
 npm run test:browser                       # real browser: typing in every box, editor, TV screen, full screen, sign out
 ```
@@ -112,7 +121,7 @@ The push notification checks need the app started with a **fake OneSignal** (not
 ```bash
 ONESIGNAL_API_URL=http://127.0.0.1:3199 ONESIGNAL_APP_ID=00000000-0000-4000-8000-0000000000aa \
 ONESIGNAL_REST_API_KEY=e2e-test-key RESEND_API_KEY= npm run dev -- -p 3100     # terminal 1
-PUSH_MOCK_PORT=3199 npm run test:e2e       # terminal 2: also runs section 9b (every trigger, who is told, failures)
+PUSH_MOCK_PORT=3199 npm run test:e2e       # terminal 2: 260+ checks, including 9b and 9c (every trigger, who is told, groups, Switch groups)
 npm run test:push-browser                  # real browser: the Settings card, OneSignal under the security policy, the service worker
 ```
 
@@ -146,13 +155,54 @@ seconds:
 - **Layout, text size, background** and **colors** (accent, work, rest, get ready).
 - **What shows on the timer**: team, title, set/round counters, progress bar, up next, notes, block count, clock.
 - **Last seconds**: when the timer turns red and whether it pulses.
+- **Next block preview**: a set time before a block ends (15 seconds by default, 5 to 60), this block's exercises glide
+  up and shrink, a divider line draws in under them, and the next block's exercises and reps rise into view underneath.
+  When the block changes they grow up into the main spot. Per TV, and it can be switched off.
+- **When a workout finishes**: "Workout complete" stays on screen for a set time (15 seconds by default, 5 to 120), with
+  a small countdown, then the TV goes back to its idle screen.
 - **Sound**: on/off, the 10-second beep, the last-5-seconds ticks, the end tone, volume (with a **Test sound** button).
   The beeps are loud square-wave tones; **100% is the loudest the TV's speakers can go** (also turn up the TV's own
   volume). The phone **Remote** page has a **TV volume** slider too: the TV beeps once at the new level so you can hear it.
-- **Idle screen**: clock (12/24 hour), date, logo, today's workouts, and **quotes**. Quotes are only the ones you add under
-  **Quotes** and tick for that TV; there is no built-in quote.
-- **Controls**: whether the TV itself can start/pause/skip, how fast its control bar hides, the **Full screen** button,
+- **Idle screen**: clock (12/24 hour), date, logo, today's workouts, a modest **countdown to the next workout** (for
+  workouts with a start time), and **quotes**. Every quote you add under **Quotes** shows on every TV by itself, with
+  nothing to tick: the TV checks for new ones every 10 seconds and shows a brand-new quote straight away. To keep one off
+  a particular TV, untick it in that TV's Customize box. There is no built-in quote.
+- **Controls**: whether the TV itself can start/pause/skip, how fast its control bar hides, the big **Full screen**
+  button (large, centred at the top and gently glowing so nobody misses it; it disappears once the TV is full screen),
   and keeping the screen awake.
+
+## Groups and Switch groups
+
+Optional. In **Schedule**, Add workout (or Edit) has a **Groups and coaches** section: add groups (Group A, Group B...) and
+tap the coaches in charge of each. Several coaches can share a group, and one coach can be in several groups. Groups are
+kept when you copy a day or duplicate a workout, and are stored encrypted. The TV is never told which coach is in which group.
+
+- **Switch groups** (a big button on the phone **Remote** while a workout runs): the TV flashes SWITCH GROUPS and sounds a loud
+  three-part alarm, and an **urgent** notification (top priority, and it expires after 2 minutes so an old one never arrives
+  late) goes to the coaches in charge of that workout's groups, each told about their own group(s). Nobody else is messaged.
+  With no groups set up it only flashes the TV. A TV accepts up to 10 presses a minute.
+- **Being put in a group** sends that coach a message (one message per coach, even for several workouts), for workouts from
+  today up to two weeks ahead. Renaming a group, or saving again, sends nothing.
+- **Sound.** A web notification cannot carry its own sound file, so a coach's phone plays its normal notification sound. To
+  make the alert hard to miss, the TV sounds the alarm in the room, and when the app is open on a coach's phone it plays the
+  same loud alarm and vibrates (Android). How loud notifications are on the phone itself is a phone setting.
+
+## Notifications
+
+In **Settings** every person has a list of everything they can be told about, each with a **Push** and an **Email** switch:
+a workout added, changed or removed, a whole day copied, the morning schedule, being put in a group, the Switch groups alert
+(push only), a workout started on a TV, a TV connected or removed, people added or removed, quotes added or removed, and their
+own password changing. **Everything**, **Just the essentials** and **Nothing** set the whole list in one tap, and
+**Only workouts I'm in charge of** limits the workout messages and the morning schedule to workouts where that person is in a group.
+
+- **Defaults:** push for workout changes, group messages and security notices; push and email for the morning schedule;
+  everything else off until someone turns it on. The person who made a change is never told about their own change.
+- **Email** uses the same words as the push message, with a button to open the Hub and a line naming the Settings option that
+  turns it off. Addresses that are only placeholders (like `...@athletics.invalid`) are skipped. **Send me a test email**
+  on the same page proves email works end to end for that person.
+- **Stored** as encrypted `notify_prefs_enc` on the person, keeping only what they changed. The older daily-email switch is the
+  morning email, so the two can never disagree.
+- Everything is best effort: a notification that cannot be sent never stops a save or the morning job.
 
 ## Push notifications
 
@@ -174,7 +224,7 @@ Optional. Without the two OneSignal variables everything below is off and nothin
 - **Privacy:** a notification contains the team name, day, time and workout title, nothing else. The REST key stays on the server.
 - **Security policy:** only `/dashboard` pages may talk to OneSignal (the login page and the gym TV never do), `worker-src 'self'`
   is allowed, and `OneSignalSDKWorker.js` is left out of the nonce policy in `proxy.ts` so it can load OneSignal's code.
-- **Not included (would need a small database change):** choosing which kinds of notification each person gets.
+- **Which messages each person gets** is their own choice, per kind of message (see "Notifications" above).
 
 ## Gym TV notes (ChromeOS)
 

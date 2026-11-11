@@ -26,6 +26,7 @@ process.loadEnvFile('.env.local');
  */
 const PUSH_PORT = Number(process.env.PUSH_MOCK_PORT || 0);
 const PUSH_KEY = process.env.ONESIGNAL_REST_API_KEY || 'e2e-test-key';
+const PUSH_APP_ID = process.env.ONESIGNAL_APP_ID || '00000000-0000-4000-8000-0000000000aa'; // the same fake id the README starts the app with
 const pushHits = [];
 let pushMode = 'ok'; // 'ok' | 'nodevice' | 'error'
 const pushServer = PUSH_PORT
@@ -412,6 +413,53 @@ async function main() {
   copies.forEach(s => created.sessions.push(s.id));
   check('copy a day onto another', r.status === 200 && copies.length >= 2, show(r));
 
+  section('5b. Groups and coaches on a workout');
+  const U1 = '11111111-1111-4111-8111-111111111111';
+  const U2 = '22222222-2222-4222-8222-222222222222';
+  const groupsBody = {
+    ...sessionBody,
+    team: `Group Team ${stamp}`,
+    title: 'Circuit',
+    groups: [
+      { id: 'ga', name: 'Group A', coachIds: [U1, U2, U1] },
+      { id: 'gb', name: 'Group B', coachIds: [U2] },
+    ],
+  };
+  r = await admin.post('/api/sessions', { ...groupsBody, groups: [{ id: 'x', name: '  ', coachIds: [] }] });
+  check('a group needs a name', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...groupsBody, groups: [{ id: 'a', name: 'Same', coachIds: [] }, { id: 'b', name: 'same', coachIds: [] }] });
+  check('two groups cannot share a name', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...groupsBody, groups: [{ id: 'a', name: 'A', coachIds: ['not-a-uuid'] }] });
+  check('a coach must be a real person id', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...groupsBody, groups: Array.from({ length: 13 }, (_, i) => ({ id: `g${i}`, name: `G${i}`, coachIds: [] })) });
+  check('more than 12 groups rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...groupsBody, groups: [{ id: 'a', name: 'A', coachIds: [], extra: 1 }] });
+  check('unknown group fields rejected', r.status === 400, show(r));
+  r = await admin.post('/api/sessions', { ...groupsBody, groups: 'everyone' });
+  check('groups must be a list', r.status === 400, show(r));
+
+  r = await admin.post('/api/sessions', groupsBody);
+  const gsid0 = r.json?.session?.id;
+  if (gsid0) created.sessions.push(gsid0);
+  check('create a workout with two groups; a coach listed twice is kept once', r.status === 200 && r.json?.session?.groups?.length === 2 && r.json.session.groups[0].coachIds.length === 2, show(r));
+  r = await admin.get(`/api/sessions/${gsid0}`);
+  check('groups, and several coaches per group, round-trip', JSON.stringify(r.json?.session?.groups) === JSON.stringify([{ id: 'ga', name: 'Group A', coachIds: [U1, U2] }, { id: 'gb', name: 'Group B', coachIds: [U2] }]), show(r));
+  const gRow = (await db.from('ath_team_sessions').select('*').eq('id', gsid0).single()).data;
+  check('groups and their coaches are ciphertext at rest', gRow?.groups_enc?.startsWith('v1.') && !JSON.stringify(gRow).includes('Group A') && !JSON.stringify(gRow).includes(U1));
+  check('a workout without groups stores nothing for them', (await db.from('ath_team_sessions').select('groups_enc').eq('id', sid).single()).data?.groups_enc === null);
+  r = await admin.get(`/api/sessions/${sid}`);
+  check('and reads back as no groups', Array.isArray(r.json?.session?.groups) && r.json.session.groups.length === 0, show(r));
+  r = await admin.put(`/api/sessions/${gsid0}`, { ...groupsBody, groups: [] });
+  check('groups can be cleared', r.status === 200 && r.json?.session?.groups?.length === 0, show(r));
+  r = await admin.put(`/api/sessions/${gsid0}`, groupsBody);
+  check('and put back', r.status === 200 && r.json?.session?.groups?.length === 2, show(r));
+  const farDay = addDays(TODAY, 20);
+  r = await admin.post('/api/sessions/copy', { from: TODAY, to: farDay });
+  const farCopies = r.json?.sessions ?? [];
+  farCopies.forEach(s => created.sessions.push(s.id));
+  const copiedGroups = farCopies.find(s => s.team === groupsBody.team);
+  check('copying a day keeps each workout\'s groups and coaches', r.status === 200 && JSON.stringify(copiedGroups?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Group A', [U1, U2]], ['Group B', [U2]]]), show(r));
+
   section('6. Quotes and messages');
   r = await admin.post('/api/messages', { kind: 'quote', text: '', author: '' });
   check('empty message rejected', r.status === 400, show(r));
@@ -449,6 +497,7 @@ async function main() {
   r = await tv.get('/api/tv/info');
   check("TV info lists today's workouts and quotes", r.status === 200 && r.json?.sessions?.some(s => s.id === sid) && Array.isArray(r.json?.messages), show(r));
   check('TV info carries exercise summaries', r.json?.sessions?.find(s => s.id === sid)?.exercises?.[0]?.exercise === 'Back Squat');
+  check('TV info never carries which coach is in which group', r.json?.sessions?.every(s => Array.isArray(s.groups) && s.groups.length === 0), show(r));
   r = await tv.get('/api/users');
   check('a TV device cannot reach people/admin routes', r.status === 401, show(r));
   r = await tv.post('/api/sessions', sessionBody);
@@ -500,6 +549,11 @@ async function main() {
   // Per-TV customization
   r = await admin.get(`/api/tvs/${tvId}/settings`);
   check('TV settings load with defaults', r.status === 200 && r.json?.settings?.side === 'both' && r.json?.settings?.idle?.showQuotes === true, show(r));
+  check(
+    'new TVs show what is next 15 seconds before a block ends, keep "complete" up for 15 seconds, show the countdown, and hide no quotes',
+    r.json?.settings?.nextPreview?.enabled === true && r.json?.settings?.nextPreview?.seconds === 15 && r.json?.settings?.complete?.seconds === 15 && r.json?.settings?.idle?.showCountdown === true && r.json?.settings?.idle?.hiddenQuoteIds?.length === 0,
+    show(r),
+  );
   const base = r.json?.settings;
   r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, side: 'left', textScale: 'xlarge', idle: { ...base.idle, showQuotes: false }, bogus: true });
   check('settings with an unknown option are rejected', r.status === 400, show(r));
@@ -507,10 +561,27 @@ async function main() {
   check('an invalid colour is rejected', r.status === 400, show(r));
   r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, sound: { ...base.sound, volume: 500 } });
   check('an out-of-range volume is rejected', r.status === 400, show(r));
-  r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, side: 'left', textScale: 'xlarge', idle: { ...base.idle, quoteIds: [mid] } });
+  r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, idle: { ...base.idle, quoteIds: [mid] } });
+  check('the old "only these quotes" option is gone: it is rejected, never silently limits a TV', r.status === 400, show(r));
+  for (const bad of [{ nextPreview: { enabled: true, seconds: 4 } }, { nextPreview: { enabled: true, seconds: 61 } }, { complete: { seconds: 4 } }, { complete: { seconds: 500 } }]) {
+    r = await admin.put(`/api/tvs/${tvId}/settings`, { ...base, ...bad });
+    check(`out-of-range ${JSON.stringify(bad)} is rejected`, r.status === 400, show(r));
+  }
+  r = await admin.put(`/api/tvs/${tvId}/settings`, {
+    ...base,
+    side: 'left',
+    textScale: 'xlarge',
+    nextPreview: { enabled: true, seconds: 20 },
+    complete: { seconds: 30 },
+    idle: { ...base.idle, hiddenQuoteIds: [mid] },
+  });
   check('valid settings are saved', r.status === 200 && r.json?.settings?.side === 'left', show(r));
   r = await tv.get('/api/tv/state');
-  check('the TV receives its settings with its state', r.status === 200 && r.json?.settings?.side === 'left' && r.json?.settings?.textScale === 'xlarge' && r.json?.settings?.idle?.quoteIds?.[0] === mid, show(r));
+  check(
+    'the TV receives its settings with its state (including its own preview time, completion time and hidden quotes)',
+    r.status === 200 && r.json?.settings?.side === 'left' && r.json?.settings?.textScale === 'xlarge' && r.json?.settings?.idle?.hiddenQuoteIds?.[0] === mid && r.json?.settings?.nextPreview?.seconds === 20 && r.json?.settings?.complete?.seconds === 30,
+    show(r),
+  );
   r = await tv.put(`/api/tvs/${tvId}/settings`, base);
   check('a TV device cannot change settings', r.status === 401, show(r));
   const setRow = (await db.from('ath_tvs').select('settings_enc').eq('id', tvId).single()).data;
@@ -518,7 +589,7 @@ async function main() {
   // Quick volume change from the phone remote
   r = await admin.patch(`/api/tvs/${tvId}/settings`, { volume: 35 });
   check('the phone can change just the volume', r.status === 200 && r.json?.settings?.sound?.volume === 35, show(r));
-  check('...without touching any other option', r.json?.settings?.side === 'left' && r.json?.settings?.textScale === 'xlarge' && r.json?.settings?.idle?.quoteIds?.[0] === mid, show(r));
+  check('...without touching any other option', r.json?.settings?.side === 'left' && r.json?.settings?.textScale === 'xlarge' && r.json?.settings?.idle?.hiddenQuoteIds?.[0] === mid && r.json?.settings?.nextPreview?.seconds === 20, show(r));
   r = await tv.get('/api/tv/state');
   check('the TV receives the new volume', r.json?.settings?.sound?.volume === 35, show(r));
   r = await admin.get(`/api/tvs/${tvId}/state`);
@@ -536,7 +607,27 @@ async function main() {
   r = await admin.patch(`/api/tvs/${tvId}/settings`, { volume: 100 });
   check('full volume (100) is accepted', r.status === 200 && r.json?.settings?.sound?.volume === 100, show(r));
   r = await tv.get('/api/tv/info');
-  check('TV info quotes carry ids so a TV can show only the chosen ones', r.json?.messages?.every(m => typeof m.id === 'string'), show(r));
+  check('TV info quotes carry ids so a TV can hide the ones it does not want', r.json?.messages?.every(m => typeof m.id === 'string'), show(r));
+
+  // A TV saved before this change was limited to "only these quotes": that list must now be ignored, so every quote shows.
+  const legacySettings = { ...base, idle: { ...base.idle, quoteIds: [mid] } };
+  delete legacySettings.idle.hiddenQuoteIds;
+  delete legacySettings.nextPreview;
+  delete legacySettings.complete;
+  await db.from('ath_tvs').update({ settings_enc: encryptField(JSON.stringify(legacySettings), 'ath_tvs.settings', env.ENCRYPTION_KEY) }).eq('id', tvId);
+  r = await tv.get('/api/tv/state');
+  check(
+    'a TV saved with the old "only these quotes" list now shows every quote (nothing hidden), and gets the new options filled in',
+    r.status === 200 && r.json?.settings?.idle?.hiddenQuoteIds?.length === 0 && !('quoteIds' in (r.json?.settings?.idle ?? {})) && r.json?.settings?.nextPreview?.seconds === 15 && r.json?.settings?.complete?.seconds === 15,
+    show(r),
+  );
+
+  // A quote added now is on the TV's very next refresh, with nothing to tick.
+  r = await admin.post('/api/messages', { kind: 'quote', text: 'Brand new quote.', author: '' });
+  const newMid = r.json?.message?.id;
+  if (newMid) created.messages.push(newMid);
+  r = await tv.get('/api/tv/info');
+  check('a quote added just now is already in what the TV fetches next', !!r.json?.messages?.some(m => m.id === newMid), show(r));
 
   // Concurrency: many simultaneous commands must never be lost or half-applied.
   const before = (await tv.get('/api/tv/state')).json.state.version;
@@ -589,6 +680,7 @@ async function main() {
   check('with the right secret the route runs; with email disabled it fails cleanly (500) and releases its claim', r.status === 500 || r.status === 200, show(r));
   const claim = (await db.from('ath_digest_log').select('digest_date').eq('digest_date', TODAY)).data ?? [];
   check('a failed send does not leave an "already sent" marker behind', r.status === 200 || claim.length === 0, JSON.stringify(claim));
+  if (r.status === 200) await db.from('ath_digest_log').delete().eq('digest_date', TODAY); // a good run leaves the marker; clear it so the checks below can run the job themselves
 
   section('9b. Push notifications (OneSignal)');
   r = await anon.post('/api/push/test');
@@ -621,7 +713,7 @@ async function main() {
     r = await admin.post('/api/push/test');
     let hit = await waitHit(since);
     check('"send me a test" works (200)', r.status === 200 && r.json?.ok === true, show(r));
-    check('the test goes only to the signed-in person, to the right OneSignal app, with the REST key in the header', !!hit && ids(hit).length === 1 && ids(hit)[0] === meId && hit.body.app_id === env.ONESIGNAL_APP_ID && hit.auth === `Key ${PUSH_KEY}` && hit.body.target_channel === 'push', JSON.stringify(hit));
+    check('the test goes only to the signed-in person, to the right OneSignal app, with the REST key in the header', !!hit && ids(hit).length === 1 && ids(hit)[0] === meId && hit.body.app_id === PUSH_APP_ID && hit.auth === `Key ${PUSH_KEY}` && hit.body.target_channel === 'push', JSON.stringify(hit));
     check('the REST key never appears in the request body', !!hit && !JSON.stringify(hit.body).includes(PUSH_KEY));
 
     since = pushHits.length;
@@ -722,7 +814,190 @@ async function main() {
     } finally {
       if (emailOn.length) await db.from('ath_users').update({ digest_enabled: true }).in('id', emailOn);
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    section('9c. Groups: assignments, Switch groups and "only my groups" (push)');
+    const gpw = 'Temp-Pass-1abc';
+    const mkCoach = async (tag, name) => {
+      const username = `e2e.${tag}.${stamp}`;
+      const id = await insertUser({ username, name, email: `${username}@example.invalid`, password: gpw, mustChange: false });
+      return { id, username };
+    };
+    const signInAs = async u => {
+      const c = new Client();
+      const res = await c.post('/api/auth/login', { username: u.username, password: gpw });
+      if (res.status !== 200) throw new Error(`could not sign in ${u.username}: ${res.status}`);
+      return c;
+    };
+    const gc1 = await mkCoach('g1', 'Coach One');
+    const gc2 = await mkCoach('g2', 'Coach Two');
+    const gc3 = await mkCoach('g3', 'Coach Three');
+    const gc4 = await mkCoach('g4', 'Coach Four');
+    const c4 = await signInAs(gc4);
+    r = await c4.put('/api/me/notifications', { scope: 'mine', events: {} });
+    check('a coach can choose to hear only about workouts they are in charge of', r.status === 200 && r.json?.prefs?.scope === 'mine', show(r));
+
+    const gTeam = `Switch Team ${stamp}`;
+    const gA = { id: 'ga', name: 'Group A', coachIds: [gc1.id, gc2.id] };
+    const gB = { id: 'gb', name: 'Group B', coachIds: [gc2.id] };
+    const gBody = { ...sessionBody, team: gTeam, title: 'Rotation', groups: [gA, gB] };
+    since = pushHits.length;
+    r = await admin.post('/api/sessions', gBody);
+    const gsid = r.json?.session?.id;
+    if (gsid) created.sessions.push(gsid);
+    await sleep(2200);
+    let batch = pushHits.slice(since);
+    const assignedHits = batch.filter(h => title(h).startsWith("You're assigned"));
+    const assignedFor = id => assignedHits.find(h => ids(h).length === 1 && ids(h)[0] === id);
+    check('putting coaches in groups tells each new coach, once', r.status === 200 && assignedHits.length === 2, `${show(r)} ${assignedHits.length} assignment messages`);
+    check('...Coach One is told about Group A only', /Group A/.test(assignedFor(gc1.id)?.body?.contents?.en ?? '') && !/Group B/.test(assignedFor(gc1.id)?.body?.contents?.en ?? ''), JSON.stringify(assignedFor(gc1.id)?.body?.contents));
+    check('...Coach Two is told about both groups, in one message', /Group A, Group B/.test(assignedFor(gc2.id)?.body?.contents?.en ?? ''), JSON.stringify(assignedFor(gc2.id)?.body?.contents));
+    check('...and the person who made the assignment is not told', !assignedHits.some(h => ids(h).includes(meId)));
+    const newHit = batch.find(h => title(h).startsWith('New workout') && title(h).includes(gTeam));
+    check(
+      'the "New workout" message reaches the coaches and people who see everything, but not a coach on "only my groups" who is in none',
+      !!newHit && ids(newHit).includes(gc1.id) && ids(newHit).includes(gc3.id) && !ids(newHit).includes(gc4.id) && !ids(newHit).includes(meId),
+      JSON.stringify(ids(newHit)),
+    );
+
+    since = pushHits.length;
+    const gB2 = { ...gB, coachIds: [gc2.id, gc3.id] };
+    r = await admin.put(`/api/sessions/${gsid}`, { ...gBody, groups: [gA, gB2] });
+    await sleep(2200);
+    batch = pushHits.slice(since);
+    check(
+      'adding a coach to a group tells only that coach (and is not announced as a changed workout)',
+      r.status === 200 && batch.length === 1 && title(batch[0]).startsWith("You're assigned") && ids(batch[0]).length === 1 && ids(batch[0])[0] === gc3.id && /Group B/.test(batch[0].body.contents.en),
+      `${show(r)} ${batch.map(title).join(' | ')}`,
+    );
+
+    // Switch groups
+    const tv2r = await admin.post('/api/tvs', { name: `E2E Switch TV ${stamp}` });
+    const tv2id = tv2r.json?.tv?.id;
+    if (tv2id) created.tvs.push(tv2id);
+    check('a second TV is created for the Switch groups checks', !!tv2id, show(tv2r));
+    r = await anon.post(`/api/tvs/${tv2id}/switch-groups`);
+    check('Switch groups needs a sign-in (401)', r.status === 401, show(r));
+    r = await tv.post(`/api/tvs/${tv2id}/switch-groups`);
+    check('a TV screen (signed in as no one) cannot send the coach alert (401)', r.status === 401, show(r));
+    r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
+    check('with nothing running it says so (409 NOT_RUNNING) and alerts nobody', r.status === 409 && r.json?.code === 'NOT_RUNNING', show(r));
+    r = await admin.post('/api/tvs/00000000-0000-4000-8000-000000000000/switch-groups');
+    check('an unknown TV is 404', r.status === 404, show(r));
+
+    r = await admin.post(`/api/tvs/${tv2id}/command`, { type: 'start', sessionId: gsid });
+    check('start the grouped workout on the second TV', r.status === 200 && r.json?.state?.status === 'running', show(r));
+    since = pushHits.length;
+    r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
+    check('Switch groups reports the three coaches in charge and that all three were alerted', r.status === 200 && r.json?.assigned === 3 && r.json?.notified === 3 && r.json?.push === true, show(r));
+    await sleep(2200);
+    let sw = pushHits.slice(since).filter(h => h.body?.data?.kind === 'switch-groups');
+    check('three urgent alerts go out (one for each different set of groups)', sw.length === 3 && sw.every(h => h.body.priority === 10 && h.body.ttl === 120 && !h.body.web_push_topic && /^SWITCH GROUPS NOW/.test(title(h))), `${sw.length}: ${JSON.stringify(sw.map(h => [h.body.priority, h.body.ttl, title(h)]))}`);
+    check('only the coaches in charge are alerted, and nobody else', JSON.stringify(sw.flatMap(ids).sort()) === JSON.stringify([gc1.id, gc2.id, gc3.id].sort()), JSON.stringify(sw.flatMap(ids)));
+    const swFor = id => sw.find(h => ids(h).includes(id))?.body?.contents?.en ?? '';
+    check('each coach is told about their own group(s)', /Group A\)/.test(swFor(gc1.id)) && !/Group B/.test(swFor(gc1.id)) && /Group A, Group B/.test(swFor(gc2.id)) && /Group B\)/.test(swFor(gc3.id)) && !/Group A/.test(swFor(gc3.id)), [gc1, gc2, gc3].map(c => swFor(c.id)).join(' | '));
+    r = await admin.get(`/api/tvs/${tv2id}/state`);
+    check('the TV is told to flash and sound the alarm (a fresh signal, same block still running)', r.status === 200 && Math.abs((r.json?.state?.signal?.at ?? 0) - Date.now()) < 15_000 && r.json?.state?.status === 'running' && r.json?.state?.stepIndex === 0, show(r));
+
+    const c1 = await signInAs(gc1);
+    r = await c1.put('/api/me/notifications', { scope: 'all', events: { switchGroups: { push: false } } });
+    check('a coach can turn the Switch groups alert off for themselves', r.status === 200 && r.json?.prefs?.events?.switchGroups?.push === false, show(r));
+    since = pushHits.length;
+    r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
+    await sleep(2200);
+    sw = pushHits.slice(since).filter(h => h.body?.data?.kind === 'switch-groups');
+    check('and is then skipped: three assigned, two alerted', r.status === 200 && r.json?.assigned === 3 && r.json?.notified === 2 && !sw.flatMap(ids).includes(gc1.id), `${show(r)} ${JSON.stringify(sw.flatMap(ids))}`);
+
+    r = await admin.post(`/api/tvs/${tv2id}/command`, { type: 'start', sessionId: sid });
+    since = pushHits.length;
+    r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
+    check('a workout with no groups: the TV still flashes, nobody is alerted', r.status === 200 && r.json?.assigned === 0 && r.json?.notified === 0 && (await quiet(since)), `${show(r)} ${pushHits.length - since} sent`);
+
+    pushMode = 'error';
+    r = await admin.post(`/api/tvs/${tv2id}/command`, { type: 'start', sessionId: gsid });
+    r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
+    check('if the notification service is down the button still works (the TV flashes)', r.status === 200 && r.json?.ok === true, show(r));
+    pushMode = 'ok';
+
+    let rl2;
+    for (let i = 0; i < 14; i++) {
+      rl2 = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
+      if (rl2.status === 429) break;
+    }
+    check('pressing Switch groups over and over is rate limited (429)', rl2?.status === 429, show(rl2));
+
+    // "Only my groups"
+    since = pushHits.length;
+    r = await admin.put(`/api/sessions/${gsid}`, { ...gBody, title: 'Rotation v2', groups: [gA, gB2] });
+    hit = await waitHit(since, h => title(h).startsWith('Workout updated') && title(h).includes(gTeam));
+    check(
+      'an update reaches the coaches of the groups and people who see everything, but not a coach on "only my groups" who is in none',
+      r.status === 200 && !!hit && ids(hit).includes(gc2.id) && ids(hit).includes(gc3.id) && !ids(hit).includes(gc4.id),
+      JSON.stringify(ids(hit)),
+    );
+
+    const c3 = await signInAs(gc3);
+    r = await c3.put('/api/me/notifications', { scope: 'mine', events: {} });
+    await db.from('ath_digest_log').delete().eq('digest_date', TODAY); // let the morning job run once more
+    const emailOn2 = ((await db.from('ath_users').select('id').eq('digest_enabled', true)).data ?? []).map(u => u.id);
+    try {
+      if (emailOn2.length) await db.from('ath_users').update({ digest_enabled: false }).in('id', emailOn2);
+      since = pushHits.length;
+      r = await anon.get('/api/cron/digest', { origin: false, headers: { Authorization: `Bearer ${env.CRON_SECRET}` } });
+      await sleep(2500);
+      const morning = pushHits.slice(since).filter(h => title(h) === "Today's workouts");
+      const shared = morning.find(h => ids(h).includes(meId));
+      const personal = morning.find(h => ids(h).length === 1 && ids(h)[0] === gc3.id);
+      check('the morning job gives people who see everything one shared message', r.status === 200 && !!shared && !ids(shared).includes(gc3.id) && !ids(shared).includes(gc4.id), `${show(r)} ${JSON.stringify(morning.map(ids))}`);
+      check('...gives a coach on "only my groups" a message about only their own workout', !!personal && personal.body.contents.en === `1 session: ${gTeam}`, JSON.stringify(personal?.body?.contents));
+      check('...and tells a coach on "only my groups" who has no workout today nothing', !morning.some(h => ids(h).includes(gc4.id)), JSON.stringify(morning.map(ids)));
+    } finally {
+      if (emailOn2.length) await db.from('ath_users').update({ digest_enabled: true }).in('id', emailOn2);
+    }
   }
+
+  section('9d. Notification choices');
+  r = await anon.get('/api/me/notifications');
+  check('choices need a sign-in (401)', r.status === 401, show(r));
+  r = await admin.get('/api/me/notifications');
+  const evs = r.json?.prefs?.events ?? {};
+  check(
+    'a new account starts with the sensible defaults (workout messages and the morning schedule by push, no email for workout changes, no alarm email)',
+    r.status === 200 && r.json?.prefs?.scope === 'all' && evs.workoutAdded?.push === true && evs.workoutAdded?.email === false && evs.morning?.push === true && evs.switchGroups?.push === true && evs.switchGroups?.email === false && Object.keys(evs).length >= 10,
+    show(r),
+  );
+  await admin.patch('/api/me', { digestEnabled: true }); // so turning the morning email off below is a real change
+  r = await admin.put('/api/me/notifications', { scope: 'mine', events: { workoutAdded: { push: false, email: true }, switchGroups: { email: true }, morning: { email: false } } });
+  check(
+    'save choices; asking for an email version of the alarm (which does not exist) stays off',
+    r.status === 200 && r.json?.prefs?.scope === 'mine' && r.json.prefs.events.workoutAdded.push === false && r.json.prefs.events.workoutAdded.email === true && r.json.prefs.events.switchGroups.email === false,
+    show(r),
+  );
+  r = await admin.get('/api/me/notifications');
+  check('the choices persist', r.json?.prefs?.scope === 'mine' && r.json.prefs.events.workoutAdded.push === false && r.json.prefs.events.morning.email === false, show(r));
+  const prefRow = (await db.from('ath_users').select('*').eq('id', meId).single()).data;
+  check('they are stored encrypted, and turning off the morning email also turns off the long-standing daily-email switch', prefRow?.notify_prefs_enc?.startsWith('v1.') && !JSON.stringify(prefRow).includes('workoutAdded') && prefRow.digest_enabled === false, JSON.stringify({ enc: prefRow?.notify_prefs_enc?.slice(0, 8), digest: prefRow?.digest_enabled }));
+  r = await admin.patch('/api/me', { digestEnabled: true });
+  r = await admin.get('/api/me/notifications');
+  check('the older daily-email switch and the new list always agree', r.json?.prefs?.events?.morning?.email === true, show(r));
+  for (const [what, body] of [
+    ['an unknown kind of message', { scope: 'all', events: { notAnEvent: { push: true } } }],
+    ['an unknown channel', { scope: 'all', events: { morning: { sms: true } } }],
+    ['a non-yes/no value', { scope: 'all', events: { morning: { push: 'yes' } } }],
+    ['a bad "which workouts" value', { scope: 'everyone', events: {} }],
+    ['extra fields', { scope: 'all', events: {}, admin: true }],
+    ['a missing "which workouts" value', { events: {} }],
+  ]) {
+    r = await admin.put('/api/me/notifications', body);
+    check(`${what} is rejected`, r.status === 400, show(r));
+  }
+  r = await admin.put('/api/me/notifications', { scope: 'all', events: {} });
+  r = await admin.get('/api/me/notifications');
+  check('sending nothing back puts every choice back to the defaults', r.json?.prefs?.scope === 'all' && r.json.prefs.events.workoutAdded.push === true && r.json.prefs.events.workoutAdded.email === false, show(r));
+  r = await anon.post('/api/me/test-email');
+  check('the test email button needs a sign-in (401)', r.status === 401, show(r));
+  r = await admin.post('/api/me/test-email');
+  check('the test email explains why it cannot send (email not set up, or this account has only a placeholder address)', (r.status === 503 && r.json?.code === 'EMAIL_NOT_CONFIGURED') || (r.status === 400 && r.json?.code === 'PLACEHOLDER_EMAIL'), show(r));
 
   section('10. Sign out');
   // The cookie that clears the session must carry the same attributes as the one that set it. Browsers ignore a bare

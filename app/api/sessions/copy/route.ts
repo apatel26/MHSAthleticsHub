@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { api, ApiError, readJson } from '@/lib/http';
 import { copyDate, listForDate } from '@/lib/team-sessions';
 import { audit } from '@/lib/audit';
-import { notifyCopiedDay } from '@/lib/push';
+import { notifyAssignments, notifyCopiedDay } from '@/lib/notify';
 import { ymdSchema } from '@/lib/schemas';
 
 const schema = z.object({ from: ymdSchema, to: ymdSchema }).strict();
@@ -18,5 +18,6 @@ export const POST = api({ auth: 'user' }, async ({ req, user }) => {
   const created = await copyDate(from, to, user.id);
   await audit({ id: user.id, username: user.username }, 'session.copy_day', 'team_session', undefined, { from, to, count: created.length });
   notifyCopiedDay(to, created, user.id); // one notification for the whole day, not one per team
+  notifyAssignments(created.map(after => ({ before: null, after })), user.id); // each coach gets one message listing their new groups
   return { sessions: created };
 });

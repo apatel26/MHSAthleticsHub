@@ -7,6 +7,13 @@ export interface ExerciseLine {
   side: Side;
 }
 
+/** A group of athletes in a workout (for example "Group A") and the coaches in charge of it. Several coaches can share a group. */
+export interface SessionGroup {
+  id: string;
+  name: string;
+  coachIds: string[];
+}
+
 export interface SessionSummary {
   id: string;
   date: string;
@@ -17,6 +24,7 @@ export interface SessionSummary {
   totalSeconds: number;
   hasUntimed: boolean;
   exercises: ExerciseLine[];
+  groups: SessionGroup[];
 }
 
 export interface SessionLike {
@@ -27,6 +35,7 @@ export interface SessionLike {
   title: string;
   notes: string;
   plan: PlanNode[];
+  groups?: SessionGroup[];
 }
 
 export function summarize(s: SessionLike): SessionSummary {
@@ -51,5 +60,6 @@ export function summarize(s: SessionLike): SessionSummary {
     totalSeconds: totalSeconds(steps),
     hasUntimed: steps.some(x => x.manual),
     exercises,
+    groups: s.groups ?? [],
   };
 }

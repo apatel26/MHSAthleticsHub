@@ -2,14 +2,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { toast } from 'sonner';
-import { Maximize, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2, WifiOff } from 'lucide-react';
+import { ArrowLeftRight, Maximize, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2, WifiOff } from 'lucide-react';
 import { audioRunning, playTone, unlockAudio } from '@/components/audio';
 import { errorMessage } from '@/components/api';
 import { useBeeps, useTick, useTvFeed, useTvInfo } from '@/components/useTvFeed';
 import { TimerView } from '@/components/tv/TimerView';
 import { IdleScreen, PairScreen } from '@/components/tv/TvScreens';
-import { resolve } from '@/lib/timer/engine';
+import { completedAt, resolve } from '@/lib/timer/engine';
 import type { ClientCommand } from '@/lib/timer/schema';
+
+/** How long the "SWITCH GROUPS" banner stays on the TV after a coach presses the button on their phone. */
+const SWITCH_SHOW_MS = 12_000;
 
 export function TvClient() {
   const { feed, serverNow, send, refresh } = useTvFeed({ kind: 'device' });
@@ -27,7 +30,14 @@ export function TvClient() {
 
   const state = feed.state;
   const running = state.status === 'running';
-  const showingTimer = state.status !== 'idle';
+  // "Workout complete" stays up for a while (a per-TV setting), then the TV goes back to its idle screen on its own.
+  const viewNow = serverNow();
+  const finishedAt = completedAt(state, viewNow);
+  const returnInMs = finishedAt === null ? null : Math.max(0, finishedAt + settings.complete.seconds * 1000 - viewNow);
+  const showingTimer = state.status !== 'idle' && returnInMs !== 0;
+  // A coach pressed "Switch groups" on their phone: flash a banner for a few seconds.
+  const signalAt = state.signal?.at ?? null;
+  const switching = signalAt !== null && viewNow - signalAt < SWITCH_SHOW_MS;
   // playTone() itself does nothing while the browser still has audio locked, so beeps can stay enabled.
   useBeeps(state, serverNow, paired, settings.sound);
 
@@ -51,6 +61,14 @@ export function TvClient() {
       if (soundEnabled) playTone('tick', volume / 100);
     }
   }, [paired, volume, soundEnabled]);
+
+  // A new "Switch groups" press plays a loud alarm once. A press that happened before this page loaded stays silent.
+  const lastSignal = useRef<number | null>(null);
+  useEffect(() => {
+    if (!paired || signalAt === null || lastSignal.current === signalAt) return;
+    lastSignal.current = signalAt;
+    if (soundEnabled && serverNow() - signalAt < SWITCH_SHOW_MS) playTone('switch', volumeRef.current / 100);
+  }, [paired, signalAt, soundEnabled, serverNow]);
 
   // Browsers keep audio locked until a key press or click. The first one unlocks it for good.
   useEffect(() => {
@@ -153,7 +171,7 @@ export function TvClient() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return;
       poke();
-      const idle = state.status === 'idle';
+      const idle = !showingTimer; // also true once a finished workout has timed out back to the idle screen
       if (idle && settings.controls.allowOnTv && /^[1-9]$/.test(e.key)) {
         const s = info?.sessions[Number(e.key) - 1];
         if (s) void start(s.id);
@@ -172,7 +190,7 @@ export function TvClient() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paired, state.status, info, run, start, poke, toggleFullscreen, settings.controls.allowOnTv]);
+  }, [paired, state.status, showingTimer, info, run, start, poke, toggleFullscreen, settings.controls.allowOnTv]);
 
   if (feed.status === 'loading') {
     return (
@@ -203,10 +221,20 @@ export function TvClient() {
   return (
     <div onPointerMove={poke} onPointerDown={poke} className="relative">
       {showingTimer ? (
-        <TimerView state={state} now={now} settings={settings} rightSlot={status} />
+        <TimerView state={state} now={now} settings={settings} rightSlot={status} returnInMs={returnInMs} />
       ) : (
         <IdleScreen info={info} now={now} onStart={start} starting={starting} settings={settings} canStart={settings.controls.allowOnTv} />
       )}
+
+      {switching ? (
+        <div role="alert" data-testid="tv-switch" className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-[4vmin]">
+          <div className="tv-switch flex flex-col items-center gap-[2.4vmin] rounded-[4vmin] border-[1vmin] border-accent bg-bg px-[8vmin] py-[6vmin] text-center shadow-2xl">
+            <ArrowLeftRight className="text-accent" style={{ width: '14vmin', height: '14vmin' }} />
+            <div className="text-[max(2.5rem,13vmin)] font-black uppercase leading-none tracking-tight">Switch groups</div>
+            <div className="tv-meta">Move to your next station now</div>
+          </div>
+        </div>
+      ) : null}
 
       {!soundOn ? (
         <div className="pointer-events-none fixed bottom-3 left-3 z-20 flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-sm text-ink">
@@ -216,12 +244,13 @@ export function TvClient() {
 
       {settings.controls.showFullscreenButton && !fullscreen ? (
         <button
-          className="btn btn-ghost btn-sm fixed right-3 top-3 z-40 !bg-black/50 opacity-70 hover:opacity-100"
+          className="btn btn-primary tv-attention fixed left-1/2 top-[2vmin] z-40 -translate-x-1/2 gap-[1.4vmin] !min-h-0 !rounded-[2vmin] !px-[4.5vmin] !py-[2.4vmin] !text-[max(1.25rem,4.2vmin)] font-extrabold shadow-2xl"
           onClick={toggleFullscreen}
           aria-label="Full screen"
           title="Full screen (press Esc to exit)"
+          data-testid="fullscreen-button"
         >
-          <Maximize size={16} /> Full screen
+          <Maximize style={{ width: '4.8vmin', height: '4.8vmin', minWidth: 20, minHeight: 20 }} /> Full screen
         </button>
       ) : null}
 

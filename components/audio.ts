@@ -39,7 +39,7 @@ export function audioRunning(): boolean {
   return ctx !== null && ctx.state === 'running';
 }
 
-export type Tone = 'ten' | 'tick' | 'end';
+export type Tone = 'ten' | 'tick' | 'end' | 'switch';
 
 export interface Note {
   /** Seconds after the start of the tone. */
@@ -59,6 +59,11 @@ export const TONES: Record<Tone, Note[]> = {
   ],
   /** Block over: one long tone. */
   end: [{ at: 0, freq: 1600, duration: 1.2 }],
+  /** "Switch groups": a rising two-tone alarm played three times. Unlike any timer sound, so nobody mistakes it for a beep. */
+  switch: [0, 0.85, 1.7].flatMap(at => [
+    { at, freq: 1000, duration: 0.3 },
+    { at: at + 0.35, freq: 1500, duration: 0.4 },
+  ]),
 };
 
 /**

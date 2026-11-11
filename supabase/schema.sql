@@ -147,6 +147,9 @@ create table if not exists ath_digest_log (
 -- Upgrades for databases created before these columns existed (no-ops on new ones).
 alter table ath_users add column if not exists login_note_enc text;
 alter table ath_tvs add column if not exists settings_enc text;
+-- Round 4: each person's notification choices (encrypted JSON) and each workout's groups with their coaches (encrypted JSON).
+alter table ath_users add column if not exists notify_prefs_enc text;
+alter table ath_team_sessions add column if not exists groups_enc text;
 
 create or replace function ath_touch_updated_at() returns trigger
 language plpgsql set search_path = '' as $$

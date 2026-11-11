@@ -1,5 +1,6 @@
 import { api, ApiError } from '@/lib/http';
-import { unpairTv } from '@/lib/tv';
+import { getTv, unpairTv } from '@/lib/tv';
+import { notifyTv } from '@/lib/notify';
 import { audit } from '@/lib/audit';
 import { idSchema } from '@/lib/schemas';
 
@@ -7,7 +8,9 @@ import { idSchema } from '@/lib/schemas';
 export const POST = api<{ id: string }>({ auth: 'user' }, async ({ params, user }) => {
   const id = idSchema.safeParse(params.id);
   if (!id.success) throw new ApiError(404, 'TV not found');
+  const tv = await getTv(id.data);
   await unpairTv(id.data);
   await audit({ id: user.id, username: user.username }, 'tv.unpair', 'tv', id.data);
+  if (tv) notifyTv('disconnected', tv.name, user);
   return { ok: true };
 });

@@ -35,6 +35,21 @@ export const passwordOptionsSchema = z
   .strict();
 export type PasswordOptions = z.infer<typeof passwordOptionsSchema>;
 
+/** A group of athletes in a workout and the coaches in charge of it (one or several). */
+export const groupSchema = z
+  .object({
+    id: z.string().min(1).max(40),
+    name: z.string().trim().min(1, 'Give each group a name').max(40),
+    coachIds: z.array(idSchema).max(30),
+  })
+  .strict()
+  .transform(g => ({ ...g, coachIds: [...new Set(g.coachIds)] }));
+
+export const groupsSchema = z
+  .array(groupSchema)
+  .max(12, 'A workout can have up to 12 groups')
+  .refine(gs => new Set(gs.map(g => g.name.toLowerCase())).size === gs.length, 'Give each group a different name');
+
 export const sessionInputSchema = z
   .object({
     date: ymdSchema,
@@ -43,6 +58,7 @@ export const sessionInputSchema = z
     title: z.string().trim().min(1, 'Enter a title').max(120),
     notes: z.string().trim().max(2000).default(''),
     plan: planSchema,
+    groups: groupsSchema.default([]),
   })
   .strict();
 

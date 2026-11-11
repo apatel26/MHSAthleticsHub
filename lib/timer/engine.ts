@@ -127,6 +127,8 @@ export interface TimerState {
   stepStartedAt: number;
   /** Server epoch ms when paused, else null. */
   pausedAt: number | null;
+  /** Server epoch ms of the last "Switch groups" press. The TV flashes and chimes for a few seconds after it. */
+  signal?: { at: number };
 }
 
 export const IDLE_STATE: TimerState = {
@@ -148,6 +150,17 @@ export interface Position {
   /** null for untimed steps. */
   remainingMs: number | null;
   done: boolean;
+}
+
+/**
+ * Server epoch ms at which the workout finished, or null while it is still going (or idle). A finished workout
+ * stays on screen for a while and then the TV returns to its idle screen, so every screen needs the same answer.
+ */
+export function completedAt(state: TimerState, now: number): number | null {
+  const pos = resolve(state, now);
+  if (!pos || !pos.done) return null;
+  if (state.status === 'done') return state.stepStartedAt;
+  return pos.stepStartedAt + state.steps[pos.index].seconds * 1000;
 }
 
 /** Where is the timer at server time `now`? null when idle. */
@@ -185,6 +198,7 @@ export type Command =
   | { type: 'prev' }
   | { type: 'restart' }
   | { type: 'add'; seconds: number }
+  | { type: 'switch' }
   | { type: 'stop' };
 
 const PREV_RESTART_THRESHOLD_MS = 3000;
@@ -225,7 +239,8 @@ export function applyCommand(s: TimerState, cmd: Command, now: number): TimerSta
       if (s.status !== 'running') return s;
       const pos = resolve(s, now);
       if (!pos) return s;
-      if (pos.done) return { ...s, status: 'done', stepIndex: pos.index, version: s.version + 1 };
+      // Remember when it really finished (not when someone happened to press pause), so the "complete" screen times out correctly.
+      if (pos.done) return { ...s, status: 'done', stepIndex: pos.index, stepStartedAt: pos.stepStartedAt + s.steps[pos.index].seconds * 1000, version: s.version + 1 };
       return { ...s, status: 'paused', stepIndex: pos.index, stepStartedAt: pos.stepStartedAt, pausedAt: now, version: s.version + 1 };
     }
     case 'resume': {
@@ -251,6 +266,11 @@ export function applyCommand(s: TimerState, cmd: Command, now: number): TimerSta
     case 'restart': {
       if (s.status === 'idle' || s.steps.length === 0) return s;
       return moveTo({ ...s, status: s.status === 'paused' ? 'paused' : 'running' }, 0, now);
+    }
+    case 'switch': {
+      // "Switch groups": the timer itself does not move; only the signal changes, which makes the TV flash and chime.
+      if (s.status === 'idle') return s;
+      return { ...s, signal: { at: now }, version: s.version + 1 };
     }
     case 'add': {
       if (s.status !== 'running' && s.status !== 'paused') return s;

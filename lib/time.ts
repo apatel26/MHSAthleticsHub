@@ -40,6 +40,27 @@ export function formatYmdShort(ymd: string): string {
   });
 }
 
+/**
+ * Seconds from `nowMs` until today's wall-clock time `hhmm` ("14:30") in the department's timezone.
+ * Negative once that time has passed. Used for the "next workout starts in..." countdown on the TV.
+ */
+export function secondsUntilToday(nowMs: number, hhmm: string, tz: string = APP_TZ): number {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(nowMs));
+  const get = (t: string) => Number(parts.find(p => p.type === t)?.value ?? 0);
+  const nowSec = get('hour') * 3600 + get('minute') * 60 + get('second');
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 3600 + m * 60 - nowSec;
+}
+
+/** 3725 -> "1:02:05", 125 -> "2:05". */
+export function formatClockCountdown(totalSeconds: number): string {
+  const t = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = t % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
 /** "14:30:00" or "14:30" -> "2:30 PM" */
 export function formatTime(t: string | null | undefined): string {
   if (!t) return '';

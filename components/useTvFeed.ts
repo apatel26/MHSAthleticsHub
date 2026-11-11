@@ -137,7 +137,10 @@ export interface TvInfo {
   messages: { id: string; kind: 'quote' | 'message'; text: string; author: string }[];
 }
 
-/** Today's sessions and rotating messages for the TV's idle screen (changes rarely, so polled every 30s). */
+/** How often the idle screen re-checks today's sessions and quotes. Short enough that a new quote shows up almost as soon as it is added. */
+const INFO_POLL_MS = 10_000;
+
+/** Today's sessions and rotating messages for the TV's idle screen (polled every 10s, so new quotes appear quickly). */
 export function useTvInfo(enabled: boolean): TvInfo | null {
   const [info, setInfo] = useState<TvInfo | null>(null);
   useEffect(() => {
@@ -152,7 +155,7 @@ export function useTvInfo(enabled: boolean): TvInfo | null {
       }
     };
     void load();
-    const id = setInterval(load, 30_000);
+    const id = setInterval(load, INFO_POLL_MS);
     return () => {
       stopped = true;
       clearInterval(id);

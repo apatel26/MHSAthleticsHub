@@ -140,7 +140,6 @@ export function TvSettingsModal({ tv, onClose }: { tv: { id: string; name: strin
     }
   }
 
-  const chosen = s?.idle.quoteIds ?? null;
   return (
     <Modal open={tv !== null} title={`Customize ${tv?.name ?? 'TV'}`} onClose={() => !saving && onClose()} wide>
       {!s ? (
@@ -192,6 +191,21 @@ export function TvSettingsModal({ tv, onClose }: { tv: { id: string; name: strin
             <Toggle label="Pulse while red" checked={s.urgent.pulse} onChange={v => edit(d => void (d.urgent.pulse = v))} />
           </Section>
 
+          <Section title="Next block preview">
+            <Toggle
+              label="Show what's next before a block ends"
+              checked={s.nextPreview.enabled}
+              onChange={v => edit(d => void (d.nextPreview.enabled = v))}
+              hint="The exercises slide up and shrink, a divider appears, and the next block's exercises and reps show underneath."
+            />
+            <Range label="Start showing it" value={s.nextPreview.seconds} min={5} max={60} step={5} unit="s before the end" onChange={v => edit(d => void (d.nextPreview.seconds = v))} />
+          </Section>
+
+          <Section title="When a workout finishes">
+            <Range label="Keep 'Workout complete' on screen for" value={s.complete.seconds} min={5} max={120} step={5} unit="s" onChange={v => edit(d => void (d.complete.seconds = v))} />
+            <p className="self-end text-xs text-ink-3">Then the TV goes back to its idle screen.</p>
+          </Section>
+
           <Section title="Sound">
             <Toggle label="Sound on" checked={s.sound.enabled} onChange={v => edit(d => void (d.sound.enabled = v))} />
             <div className="sm:col-span-2">
@@ -220,45 +234,37 @@ export function TvSettingsModal({ tv, onClose }: { tv: { id: string; name: strin
             <Toggle label="Show the date" checked={s.idle.showDate} onChange={v => edit(d => void (d.idle.showDate = v))} />
             <Toggle label="Show the logo" checked={s.idle.showLogo} onChange={v => edit(d => void (d.idle.showLogo = v))} />
             <Toggle label="Show today's workouts" checked={s.idle.showSessions} onChange={v => edit(d => void (d.idle.showSessions = v))} />
+            <Toggle label="Show a countdown to the next workout" checked={s.idle.showCountdown} onChange={v => edit(d => void (d.idle.showCountdown = v))} hint="Only for workouts that have a start time." />
             <Toggle label="Show quotes and messages" checked={s.idle.showQuotes} onChange={v => edit(d => void (d.idle.showQuotes = v))} hint="Only ones you add on the Quotes page are ever shown." />
             {s.idle.showQuotes ? (
               <>
                 <Range label="Change quote every" value={s.idle.quoteSeconds} min={4} max={60} unit="s" onChange={v => edit(d => void (d.idle.quoteSeconds = v))} />
                 <div className="sm:col-span-2">
-                  <span className="label">Which quotes show on this TV</span>
+                  <span className="label">Quotes on this TV</span>
                   {quotes.length === 0 ? (
                     <p className="text-sm text-ink-3">No quotes or messages added yet, so nothing shows. Add some on the Quotes page.</p>
                   ) : (
                     <>
-                      <div className="mb-2 flex gap-2">
-                        <button type="button" className={`btn btn-sm ${chosen === null ? 'btn-primary' : 'btn-ghost'}`} onClick={() => edit(d => void (d.idle.quoteIds = null))}>
-                          All active ones
-                        </button>
-                        <button type="button" className={`btn btn-sm ${chosen !== null ? 'btn-primary' : 'btn-ghost'}`} onClick={() => edit(d => void (d.idle.quoteIds = d.idle.quoteIds ?? []))}>
-                          Only the ones I pick
-                        </button>
-                      </div>
-                      {chosen !== null ? (
-                        <ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-line p-2">
-                          {quotes.map(q => (
-                            <li key={q.id}>
-                              <label className="flex cursor-pointer items-start gap-2 text-sm">
-                                <input
-                                  type="checkbox"
-                                  className="mt-1"
-                                  checked={chosen.includes(q.id)}
-                                  onChange={e => edit(d => void (d.idle.quoteIds = e.target.checked ? [...(d.idle.quoteIds ?? []), q.id] : (d.idle.quoteIds ?? []).filter(x => x !== q.id)))}
-                                />
-                                <span className={q.active ? '' : 'opacity-50'}>
-                                  {q.kind === 'quote' ? `“${q.text}”` : q.text}
-                                  {q.author ? ` — ${q.author}` : ''}
-                                  {q.active ? '' : ' (hidden)'}
-                                </span>
-                              </label>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
+                      <p className="mb-2 text-xs text-ink-3">Every quote you add shows here on its own. Untick one to hide it on this TV only.</p>
+                      <ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-line p-2">
+                        {quotes.map(q => (
+                          <li key={q.id}>
+                            <label className="flex cursor-pointer items-start gap-2 text-sm">
+                              <input
+                                type="checkbox"
+                                className="mt-1"
+                                checked={!s.idle.hiddenQuoteIds.includes(q.id)}
+                                onChange={e => edit(d => void (d.idle.hiddenQuoteIds = e.target.checked ? d.idle.hiddenQuoteIds.filter(x => x !== q.id) : [...d.idle.hiddenQuoteIds, q.id]))}
+                              />
+                              <span className={q.active ? '' : 'opacity-50'}>
+                                {q.kind === 'quote' ? `“${q.text}”` : q.text}
+                                {q.author ? ` — ${q.author}` : ''}
+                                {q.active ? '' : ' (turned off on the Quotes page)'}
+                              </span>
+                            </label>
+                          </li>
+                        ))}
+                      </ul>
                     </>
                   )}
                 </div>
@@ -269,7 +275,12 @@ export function TvSettingsModal({ tv, onClose }: { tv: { id: string; name: strin
           <Section title="Controls on this TV">
             <Toggle label="Allow control from the TV itself" checked={s.controls.allowOnTv} onChange={v => edit(d => void (d.controls.allowOnTv = v))} hint="Off: the TV only displays; phones control it." />
             <Pick label="Hide the control bar after" value={s.controls.hideAfterSeconds} options={[[3, '3 seconds'], [6, '6 seconds'], [10, '10 seconds'], [20, '20 seconds'], [60, '1 minute']]} onChange={v => edit(d => void (d.controls.hideAfterSeconds = v))} />
-            <Toggle label="Show the Full screen button" checked={s.controls.showFullscreenButton} onChange={v => edit(d => void (d.controls.showFullscreenButton = v))} />
+            <Toggle
+              label="Show the big Full screen button"
+              checked={s.controls.showFullscreenButton}
+              onChange={v => edit(d => void (d.controls.showFullscreenButton = v))}
+              hint="Recommended: it disappears once the TV is full screen."
+            />
             <Toggle label="Keep the screen awake" checked={s.keepAwake} onChange={v => edit(d => void (d.keepAwake = v))} />
           </Section>
 

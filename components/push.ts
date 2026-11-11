@@ -4,6 +4,8 @@
 // "Turn on notifications". Phones are linked to a person by setting OneSignal's external id to their user id,
 // which is how the server finds them (see lib/push.ts). Nothing about devices is stored in our database.
 
+import { playTone, unlockAudio } from '@/components/audio';
+
 const SDK_URL = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
 const WORKER_PATH = 'OneSignalSDKWorker.js';
 
@@ -11,6 +13,9 @@ interface OneSignalSdk {
   init(options: { appId: string; serviceWorkerPath?: string; notifyButton?: { enable: boolean }; allowLocalhostAsSecureOrigin?: boolean }): Promise<void>;
   login(externalId: string): Promise<void>;
   logout(): Promise<void>;
+  Notifications?: {
+    addEventListener(event: 'foregroundWillDisplay', handler: (e: { notification: { additionalData?: Record<string, unknown> } }) => void): void;
+  };
   User: {
     PushSubscription: {
       readonly optedIn?: boolean;
@@ -48,6 +53,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
+/**
+ * "Switch groups" arrived while this page is open: sound the same loud alarm the TV uses and vibrate the phone
+ * (Android; iPhones ignore vibration). The notification itself still shows as usual.
+ */
+export function alarmIfUrgent(data: Record<string, unknown> | undefined): void {
+  if (data?.kind !== 'switch-groups') return;
+  try {
+    unlockAudio();
+    playTone('switch', 1);
+    navigator.vibrate?.([500, 150, 500, 150, 500, 150, 900]);
+  } catch {
+    /* sound or vibration is best effort */
+  }
+}
+
 /** Whether this browser can do push, and what to tell the person if not. */
 export function pushSupport(): 'ok' | 'ios-install' | 'unsupported' {
   if (typeof window === 'undefined') return 'unsupported';
@@ -76,6 +96,8 @@ function loadSdk(appId: string): Promise<OneSignalSdk> {
             notifyButton: { enable: false }, // we have our own button on the Settings page
             ...(location.hostname === 'localhost' ? { allowLocalhostAsSecureOrigin: true } : {}),
           });
+          // A web push cannot carry its own sound, so when the app is open the page plays the alarm itself.
+          os.Notifications?.addEventListener('foregroundWillDisplay', e => alarmIfUrgent(e.notification.additionalData));
           resolve(os);
         } catch (e) {
           reject(e);

@@ -99,6 +99,29 @@ export function loginEmail(opts: { name: string; username: string; password: str
   return { subject, html, text };
 }
 
+/** True when a Resend key is set. Without one every email is skipped quietly (the app keeps working). */
+export const emailEnabled = (): boolean => !!process.env.RESEND_API_KEY?.trim();
+
+/** Placeholder addresses (such as the .invalid one the first admin starts with) can never receive mail, so they are skipped. */
+export const isRealEmail = (email: string): boolean => /@[^@\s]+\.[a-z]{2,}$/i.test(email) && !/\.invalid$/i.test(email);
+
+/**
+ * The email version of a notification: the same words as the push message, a button to open the Hub, and a line saying
+ * which Settings option turns it off. `settingLabel` is the name of that option.
+ */
+export function noticeEmail(opts: { name: string; title: string; body: string; path: string; settingLabel: string; cta?: string }) {
+  const url = `${appUrl()}${opts.path}`;
+  const first = opts.name.split(' ')[0] || opts.name;
+  const cta = opts.cta ?? 'Open the Hub';
+  const html = layout(
+    opts.title,
+    p(`Hi ${esc(first)},`) + p(esc(opts.body)) + button(url, cta),
+    `You get this email because "${opts.settingLabel}" is turned on for email in Settings, Notifications.`,
+  );
+  const text = `Hi ${first},\n\n${opts.body}\n\n${cta}: ${url}\n\nYou get this email because "${opts.settingLabel}" is turned on for email in Settings > Notifications.`;
+  return { subject: opts.title, html, text };
+}
+
 export function digestEmail(opts: { name: string; date: string; sessions: SessionSummary[] }) {
   const long = formatYmdLong(opts.date);
   const subject = `Today's workouts: ${long}`;
