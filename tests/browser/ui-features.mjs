@@ -106,7 +106,9 @@ async function expectTyped(label, loc, text) {
 }
 const settle = page => page.waitForLoadState('networkidle');
 
+const ONLY = (process.env.ONLY ?? '').split(',').map(x => x.trim()).filter(Boolean); // e.g. ONLY=5,7b runs just those sections
 async function section(page, name, fn) {
+  if (ONLY.length && !ONLY.includes(name.match(/^(\w+)\./)?.[1] ?? '')) return;
   console.log(`\n${name}`);
   try {
     await fn();
@@ -443,6 +445,94 @@ try {
       console.log('  (drag and drop is checked in Chromium)');
     }
 
+    // Putting presets in order: the Move up / Move down buttons and dragging a preset to a spot. The save call is intercepted,
+    // so this checks what the coach sees and exactly what is sent, whatever the state of the database column behind it.
+    {
+      for (const nm of ['Order B', 'Order C']) {
+        const mk2 = await api(ctx, 'POST', '/api/presets', { fromSessionId: made0.json.session.id, name: `PW ${nm} ${stamp}`, folderId: myFolder.id });
+        if (mk2.status !== 200) throw new Error(`could not save a second preset: ${JSON.stringify(mk2.json)}`);
+      }
+      await page.reload();
+      await settle(page);
+      await panel.getByTestId('new-folder').waitFor({ timeout: 10000 });
+      const sent = [];
+      await page.route('**/api/presets/reorder', route => {
+        sent.push(route.request().postDataJSON());
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, ordered: true }) });
+      });
+      const inFolder = panel.getByTestId(`folder-${myFolder.id}`);
+      const order = () => inFolder.evaluate(el => [...el.querySelectorAll('li[data-testid^="preset-"]')].map(li => li.dataset.testid.slice(7)));
+      const settleOrder = async want => {
+        for (let i = 0; i < 20 && JSON.stringify(await order()) !== JSON.stringify(want); i++) await sleep(150);
+        return order();
+      };
+      const swap = (list, a, b) => list.map((x, i) => (i === a ? list[b] : i === b ? list[a] : x));
+      const before = (list, moving, target) => {
+        const rest = list.filter(x => x !== moving);
+        rest.splice(rest.indexOf(target), 0, moving);
+        return rest;
+      };
+      const after = (list, moving, target) => {
+        const rest = list.filter(x => x !== moving);
+        rest.splice(rest.indexOf(target) + 1, 0, moving);
+        return rest;
+      };
+
+      let ids = await order();
+      ok('three presets are listed in the folder', ids.length === 3, JSON.stringify(ids));
+      ok('the first one cannot move up and the last one cannot move down', (await inFolder.getByTestId(`preset-${ids[0]}`).getByTestId('preset-up').isDisabled()) && (await inFolder.getByTestId(`preset-${ids[2]}`).getByTestId('preset-down').isDisabled()));
+
+      await inFolder.getByTestId(`preset-${ids[0]}`).getByTestId('preset-down').click();
+      let want = swap(ids, 0, 1);
+      ok('Move down puts a preset one place lower, at once', JSON.stringify(await settleOrder(want)) === JSON.stringify(want), JSON.stringify({ want, got: await order() }));
+      ok('...and sends the new order of the folder to the server', JSON.stringify(sent.at(-1)) === JSON.stringify({ folderId: myFolder.id, ids: want }), JSON.stringify(sent.at(-1)));
+      ids = want;
+
+      await inFolder.getByTestId(`preset-${ids[2]}`).getByTestId('preset-up').click();
+      want = swap(ids, 1, 2);
+      ok('Move up puts a preset one place higher', JSON.stringify(await settleOrder(want)) === JSON.stringify(want) && JSON.stringify(sent.at(-1)) === JSON.stringify({ folderId: myFolder.id, ids: want }), JSON.stringify({ want, got: await order(), sent: sent.at(-1) }));
+      ids = want;
+
+      if (ENGINE === 'chromium') {
+        const rowBox = await inFolder.getByTestId(`preset-${ids[0]}`).boundingBox();
+        await inFolder.getByTestId(`preset-${ids[2]}`).dragTo(inFolder.getByTestId(`preset-${ids[0]}`), { targetPosition: { x: 40, y: 5 } });
+        want = before(ids, ids[2], ids[0]);
+        ok('dragging a preset onto the top half of another drops it just above', JSON.stringify(await settleOrder(want)) === JSON.stringify(want) && JSON.stringify(sent.at(-1)) === JSON.stringify({ folderId: myFolder.id, ids: want }), JSON.stringify({ want, got: await order(), sent: sent.at(-1) }));
+        ids = want;
+
+        await inFolder.getByTestId(`preset-${ids[0]}`).dragTo(inFolder.getByTestId(`preset-${ids[1]}`), { targetPosition: { x: 40, y: Math.max(10, (rowBox?.height ?? 80) - 6) } });
+        want = after(ids, ids[0], ids[1]);
+        ok('...and onto the bottom half drops it just below', JSON.stringify(await settleOrder(want)) === JSON.stringify(want) && JSON.stringify(sent.at(-1)) === JSON.stringify({ folderId: myFolder.id, ids: want }), JSON.stringify({ want, got: await order(), sent: sent.at(-1) }));
+        ids = want;
+
+        const count = sent.length;
+        await inFolder.getByTestId(`preset-${ids[1]}`).dragTo(inFolder.getByTestId(`preset-${ids[1]}`), { targetPosition: { x: 40, y: 5 } });
+        await sleep(400);
+        ok('dropping a preset on itself changes nothing', sent.length === count && JSON.stringify(await order()) === JSON.stringify(ids));
+        await page.screenshot({ path: `${SHOTS}${ENGINE}-schedule-presets-order.png` });
+      } else {
+        console.log('  (dragging to a spot is checked in Chromium; the buttons are checked here)');
+      }
+      await page.unroute('**/api/presets/reorder');
+
+      // A save that the server turns down puts the list back as it really is, and says why.
+      await page.reload(); // the clicks above were intercepted and never saved: start from what the server really has
+      await settle(page);
+      await panel.getByTestId('new-folder').waitFor({ timeout: 10000 });
+      await page.route('**/api/presets/reorder', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Putting presets in order needs one small database update first.', code: 'ORDER_NOT_READY' }) }));
+      const real = await order();
+      await inFolder.getByTestId(`preset-${real[0]}`).getByTestId('preset-down').click();
+      await page.getByText(/needs one small database update/i).first().waitFor({ timeout: 8000 });
+      ok('if the save is refused, the coach is told and the list goes back to what is saved', JSON.stringify(await settleOrder(real)) === JSON.stringify(real), JSON.stringify({ real, got: await order() }));
+      await page.unroute('**/api/presets/reorder');
+
+      // The extra presets are no longer needed.
+      for (const x of (await api(ctx, 'GET', '/api/presets')).json.presets.filter(p => p.name === `PW Order B ${stamp}` || p.name === `PW Order C ${stamp}`)) await api(ctx, 'DELETE', `/api/presets/${x.id}`);
+      await page.reload();
+      await settle(page);
+      await panel.getByTestId('new-folder').waitFor({ timeout: 10000 });
+    }
+
     // On a phone the panel folds away until it is asked for
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(300);
@@ -490,7 +580,7 @@ try {
     ],
   });
   const sid = wk.json?.session?.id;
-  ok('test data created (TV, quotes, workout)', !!tvId && !!pin && !!idA && !!idB && !!sid, JSON.stringify({ tvId: !!tvId, pin: !!pin, idA: !!idA, idB: !!idB, sid: !!sid, mk: mk.status, wk: wk.status, got: mgot.status, list: JSON.stringify(mgot.json).slice(0, 400) }));
+  ok('test data created (TV, quotes, workout)', !!tvId && !!pin && (!!idA || ONLY.length > 0) && !!idB && !!sid, JSON.stringify({ tvId: !!tvId, pin: !!pin, idA: !!idA, idB: !!idB, sid: !!sid, mk: mk.status, wk: wk.status, got: mgot.status, list: JSON.stringify(mgot.json).slice(0, 400) }));
 
   // ── 4. TV settings modal while the TVs page keeps refreshing ───────────────
   await section(page, '4. TV settings box keeps up with typing while the page refreshes', async () => {
@@ -611,9 +701,9 @@ try {
     const both = await tvText();
     ok('both sides: two titled columns (North / South)', /north/i.test(both) && /south/i.test(both));
     ok('both sides: the left-only and right-only exercises both show', both.includes('Single-leg RDL') && both.includes('Split squat'));
-    const pos = async name => (await tvPage.getByText(name, { exact: true }).first().boundingBox())?.x ?? -1;
+    const pos = async name => (await tvPage.getByText(name, { exact: true }).filter({ visible: true }).first().boundingBox())?.x ?? -1;
     ok('left-side exercise is left of the right-side exercise', (await pos('Single-leg RDL')) < (await pos('Split squat')));
-    ok('the shared exercise appears under both sides', (await tvPage.getByText('Back Squat', { exact: true }).count()) === 2);
+    ok('the shared exercise appears under both sides', (await tvPage.getByText('Back Squat', { exact: true }).filter({ visible: true }).count()) === 2);
     await sleep(1000); // let the fade-in finish
     await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-two-sides.png` });
     await setSettings({ side: 'left' });
@@ -640,90 +730,208 @@ try {
     await setSettings({ side: 'both', nextPreview: { enabled: true, seconds: 20 }, complete: { seconds: 5 } });
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'stop' });
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'start', sessionId: pvId });
-    await tvPage.locator('.tv-ex-main .tv-exercise', { hasText: 'Alpha Press' }).waitFor({ timeout: 12000 });
-    await sleep(1500); // let the entrance animation finish
-    const metrics = () =>
+    const curEx = text => tvPage.locator('.tv-layer[data-role="cur"] .tv-exercise', { hasText: text });
+    await curEx('Alpha Press').waitFor({ timeout: 12000 });
+    await sleep(1800); // let the entrance finish
+
+    // Where everything is right now: the layers' transforms (what the animation moves) and where the text really is on screen.
+    const snap = () =>
       tvPage.evaluate(() => {
-        const p = document.querySelector('[data-testid="tv-preview"]');
-        const cur = document.querySelector('.tv-ex-main .tv-exercise');
-        const nxt = document.querySelector('[data-testid="tv-preview"] .tv-exercise');
-        const reps = document.querySelector('[data-testid="tv-preview"] .tv-reps');
-        const div = document.querySelector('.tv-divider');
-        const box = el => el?.getBoundingClientRect();
+        const layer = role => document.querySelector(`.tv-layer[data-role="${role}"]`);
+        const pose = el => {
+          if (!el) return null;
+          const cs = getComputedStyle(el);
+          const m = new DOMMatrix(cs.transform);
+          return { y: m.m42, scale: m.a, opacity: Number(cs.opacity), visibility: cs.visibility };
+        };
+        const box = el => {
+          const r = el?.getBoundingClientRect();
+          return r ? { top: r.top, bottom: r.bottom, left: r.left, width: r.width, height: r.height } : null;
+        };
+        const cur = layer('cur');
+        const nxt = layer('next');
+        const stage = document.querySelector('[data-testid="tv-stage"]');
+        const line = document.querySelector('.tv-divider');
+        const eyebrow = nxt?.querySelector('.tv-eyebrow');
         return {
-          open: p?.getAttribute('data-open') ?? null,
-          height: box(p)?.height ?? 0,
-          opacity: p ? Number(getComputedStyle(p).opacity) : 0,
-          curText: cur?.textContent ?? '',
-          curSize: cur ? parseFloat(getComputedStyle(cur).fontSize) : 0,
-          curTop: box(cur)?.top ?? 0,
-          nextText: nxt?.textContent ?? '',
-          nextSize: nxt ? parseFloat(getComputedStyle(nxt).fontSize) : 0,
-          nextTop: box(nxt)?.top ?? 0,
-          nextRepsText: reps?.textContent ?? '',
-          bodyOpacity: nxt ? Number(getComputedStyle(nxt.closest('.tv-preview-body')).opacity) : 0,
-          dividerWidth: box(div)?.width ?? 0,
-          previewText: p?.innerText ?? '',
+          open: stage?.getAttribute('data-open') ?? null,
+          stage: box(stage),
+          cur: pose(cur),
+          next: pose(nxt),
+          curText: cur?.querySelector('.tv-exercise')?.textContent ?? '',
+          curBox: box(cur?.querySelector('.tv-exercise')),
+          curRepsBox: box(cur?.querySelector('.tv-reps')),
+          nextText: nxt?.querySelector('.tv-exercise')?.textContent ?? '',
+          nextBox: box(nxt?.querySelector('.tv-exercise')),
+          nextRepsText: nxt?.querySelector('.tv-reps')?.textContent ?? '',
+          nextRepsBox: box(nxt?.querySelector('.tv-reps')),
+          eyebrowText: eyebrow?.textContent ?? '',
+          eyebrowOpacity: eyebrow ? Number(getComputedStyle(eyebrow).opacity) : 0,
+          eyebrowBox: box(eyebrow),
+          lineOpacity: line ? Number(getComputedStyle(line).opacity) : 0,
+          lineWidth: box(line?.querySelector('i'))?.width ?? 0,
+          lineTop: box(line)?.top ?? 0,
+          nextLayerText: nxt?.innerText.replace(/\s+/g, ' ').trim() ?? '',
+          curLayerText: cur?.innerText.replace(/\s+/g, ' ') ?? '',
+          pageText: document.body.innerText.replace(/\s+/g, ' '),
         };
       });
 
-    const closed = await metrics();
-    ok('with 30 seconds left the next block is not shown yet', closed.open === 'false' && closed.height < 2 && closed.opacity < 0.05 && closed.dividerWidth < 5, JSON.stringify(closed));
-    ok("...and this block's exercise is at full size", closed.curSize > 60, String(closed.curSize));
+    const closed = await snap();
+    const mid = b => (b ? (b.top + b.bottom) / 2 : 0);
+    ok('with 30 seconds left the next block is not shown yet', closed.open === 'false' && closed.next && closed.next.opacity < 0.05 && closed.lineOpacity < 0.05, JSON.stringify({ open: closed.open, next: closed.next, line: closed.lineOpacity }));
+    ok('...nothing of the next block is on the screen (the layer is hidden and holds no visible text)', closed.next?.visibility === 'hidden' && closed.nextLayerText === '' && closed.curLayerText.trim() === 'Alpha Press 5 x 5', JSON.stringify({ next: closed.nextLayerText, cur: closed.curLayerText }));
+    ok("...and this block's exercise is at full size, in the middle of its area", closed.cur.scale > 0.99 && Math.abs(mid(closed.curBox) - (closed.stage.top + closed.stage.height / 2)) < closed.stage.height * 0.18, JSON.stringify({ cur: closed.cur, stage: closed.stage, box: closed.curBox }));
+    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-0-before.png` });
 
-    // Record the size of the current exercise every 40 ms while the preview opens, to prove it glides instead of jumping.
+    // Film it: the current layer's size and position every ~30 ms while the preview opens, to prove it glides instead of jumping.
     const sampling = tvPage.evaluate(
       () =>
         new Promise(res => {
           const out = [];
           const t0 = performance.now();
           const id = setInterval(() => {
-            const cur = document.querySelector('.tv-ex-main .tv-exercise');
-            if (cur) out.push(Math.round(parseFloat(getComputedStyle(cur).fontSize) * 10) / 10);
-            if (performance.now() - t0 > 4200) {
+            const cur = document.querySelector('.tv-layer[data-role="cur"]');
+            const nxt = document.querySelector('.tv-layer[data-role="next"]');
+            if (cur && nxt) {
+              const m = new DOMMatrix(getComputedStyle(cur).transform);
+              out.push({ t: Math.round(performance.now() - t0), y: m.m42, s: m.a, no: Number(getComputedStyle(nxt).opacity), open: document.querySelector('[data-testid="tv-stage"]')?.getAttribute('data-open') });
+            }
+            if (performance.now() - t0 > 4500) {
               clearInterval(id);
               res(out);
             }
-          }, 40);
+          }, 30);
         }),
     );
     await sleep(300);
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'add', seconds: -15 }); // now 15 seconds left
+    await tvPage.waitForFunction(() => document.querySelector('[data-testid="tv-stage"]')?.getAttribute('data-open') === 'true', null, { timeout: 8000 });
+    await sleep(250);
+    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-1-early.png` });
+    await sleep(350);
+    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-2-mid.png` });
     const samples = await sampling;
-    const distinct = [...new Set(samples)];
-    const inBetween = distinct.filter(s => s < Math.max(...distinct) - 1 && s > Math.min(...distinct) + 1);
-    ok('the exercise shrinks as an animation: many in-between sizes, not a jump', inBetween.length >= 4, JSON.stringify(distinct));
+    const moving = samples.filter(s => s.open === 'true');
+    const scales = moving.map(s => s.s);
+    const ys = moving.map(s => s.y);
+    const between = scales.filter(s => s < Math.max(...scales) - 0.01 && s > Math.min(...scales) + 0.01);
+    ok('the current block shrinks as an animation: many in-between sizes, not a jump', between.length >= 12, `${between.length} in-between of ${scales.length} samples`);
+    let biggestStep = 0;
+    for (let i = 1; i < scales.length; i++) biggestStep = Math.max(biggestStep, Math.abs(scales[i] - scales[i - 1]));
+    ok('...in small steps (no single frame changes the size by more than 8%)', biggestStep < 0.08, String(biggestStep));
+    let wentBack = 0;
+    for (let i = 1; i < scales.length; i++) if (scales[i] > scales[i - 1] + 0.002) wentBack++;
+    for (let i = 1; i < ys.length; i++) if (ys[i] > ys[i - 1] + 0.5) wentBack++;
+    ok('...and it only ever moves one way (up and smaller, no wobble)', wentBack === 0, String(wentBack));
+    ok('...and the next block fades in gradually, after it has started moving', moving.some(s => s.no > 0.05 && s.no < 0.95), JSON.stringify(moving.filter((_, i) => i % 8 === 0).map(s => [s.t, +s.no.toFixed(2)])));
 
-    await sleep(500);
-    const open = await metrics();
-    ok('with 15 seconds left the preview is open and fully visible', open.open === 'true' && open.height > 100 && open.opacity > 0.95 && open.bodyOpacity > 0.95, JSON.stringify(open));
-    ok("this block's exercise is now smaller", open.curSize < closed.curSize * 0.85 && open.curSize > 20, `${closed.curSize} -> ${open.curSize}`);
-    ok('...and has moved up to make room', open.curTop < closed.curTop - 5, `${closed.curTop} -> ${open.curTop}`);
-    ok('a divider line has drawn in under it', open.dividerWidth > 150, String(open.dividerWidth));
-    ok("the next block's exercise and reps are shown underneath", open.nextText === 'Beta Row' && open.nextRepsText === '8 each' && open.nextTop > open.curTop + 40, JSON.stringify({ t: open.nextText, r: open.nextRepsText, cur: open.curTop, next: open.nextTop }));
-    ok('...smaller than the current one, and labelled as next', open.nextSize < open.curSize && /next/i.test(open.previewText) && /row/i.test(open.previewText), `${open.nextSize} vs ${open.curSize} ${open.previewText}`);
-    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-preview.png` });
+    await sleep(900);
+    const open = await snap();
+    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-3-open.png` });
+    ok('with 15 seconds left the preview is fully shown', open.open === 'true' && open.next.opacity > 0.98 && open.eyebrowOpacity > 0.98, JSON.stringify({ open: open.open, next: open.next, eyebrow: open.eyebrowOpacity }));
+    ok("this block's exercise is now a little smaller (about three quarters)", open.cur.scale > 0.6 && open.cur.scale < 0.85, String(open.cur.scale));
+    ok('...and has moved up to make room', open.curBox.top < closed.curBox.top - 20, `${closed.curBox.top} -> ${open.curBox.top}`);
+    ok('a thin line has drawn in under it', open.lineOpacity > 0.9 && open.lineWidth > 150, JSON.stringify({ o: open.lineOpacity, w: open.lineWidth }));
+    ok("the next block's exercise and reps are shown underneath, labelled", open.nextText === 'Beta Row' && open.nextRepsText === '8 each' && /next/i.test(open.eyebrowText) && /row/i.test(open.eyebrowText), JSON.stringify({ t: open.nextText, r: open.nextRepsText, e: open.eyebrowText }));
+    ok('...below the line, which is below the current block', open.lineTop > open.curRepsBox.bottom && open.eyebrowBox.top > open.lineTop && open.nextBox.top > open.eyebrowBox.bottom - 1, JSON.stringify({ cur: open.curRepsBox.bottom, line: open.lineTop, eyebrow: open.eyebrowBox, next: open.nextBox.top }));
+    ok('...nothing overlapping or cut off', open.nextBox.height > 0 && open.nextRepsBox.bottom < open.stage.top + open.stage.height + 1 && open.curBox.top >= open.stage.top - 1, JSON.stringify({ next: open.nextRepsBox, stage: open.stage }));
+    ok('both blocks sit together in the middle of the area, not stuck to an edge', open.curBox.top - open.stage.top > 8 && open.stage.top + open.stage.height - open.nextRepsBox.bottom > 8, JSON.stringify({ above: open.curBox.top - open.stage.top, below: open.stage.top + open.stage.height - open.nextRepsBox.bottom }));
 
-    // Moving on: the next block becomes the main one, and the one after it waits underneath.
+    // The coach's phone shows the same screen in a small card: it has no tall area to fill, so it must make its own room.
+    {
+      const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, storageState: await ctx.storageState(), ignoreHTTPSErrors: true });
+      const phone = await phoneCtx.newPage();
+      try {
+        await phone.goto(`${BASE}/dashboard/control`);
+        await phone.locator('.tv-layer[data-role="cur"] .tv-exercise', { hasText: 'Alpha Press' }).waitFor({ timeout: 15000 });
+        await sleep(2200);
+        const pm = await phone.evaluate(() => {
+          const stage = document.querySelector('[data-testid="tv-stage"]');
+          const box = el => {
+            const r = el?.getBoundingClientRect();
+            return r ? { top: r.top, bottom: r.bottom, right: r.right } : null;
+          };
+          const q = s => document.querySelector(s);
+          return {
+            stage: box(stage),
+            cur: box(q('.tv-layer[data-role="cur"] .tv-reps')),
+            eyebrow: box(q('.tv-layer[data-role="next"] .tv-eyebrow')),
+            next: box(q('.tv-layer[data-role="next"] .tv-reps')),
+            nextOpacity: Number(getComputedStyle(q('.tv-layer[data-role="next"]')).opacity),
+            overflowX: document.documentElement.scrollWidth - window.innerWidth,
+          };
+        });
+        await phone.screenshot({ path: `${SHOTS}${ENGINE}-remote-next-preview.png` });
+        ok('on the phone remote the next block shows too, below the current one', pm.nextOpacity > 0.95 && pm.eyebrow.top > pm.cur.bottom - 1 && pm.next.top > pm.eyebrow.bottom - 1, JSON.stringify(pm));
+        ok('...and fits inside its card without cutting anything off or scrolling sideways', pm.next.bottom <= pm.stage.bottom + 1 && pm.cur.top >= pm.stage.top - 1 && pm.overflowX <= 0, JSON.stringify(pm));
+      } finally {
+        await phoneCtx.close();
+      }
+    }
+
+    // Moving on: the very same next-block layer glides into the main spot and grows to full size; the old one fades away.
+    await tvPage.evaluate(() => {
+      window.__nextLayer = document.querySelector('.tv-layer[data-role="next"]');
+      window.__oldLayer = document.querySelector('.tv-layer[data-role="cur"]');
+    });
+    const handover = tvPage.evaluate(
+      () =>
+        new Promise(res => {
+          const out = [];
+          const t0 = performance.now();
+          const id = setInterval(() => {
+            const a = window.__nextLayer;
+            const b = window.__oldLayer;
+            const ma = new DOMMatrix(getComputedStyle(a).transform);
+            out.push({ t: Math.round(performance.now() - t0), role: a.getAttribute('data-role'), y: ma.m42, s: ma.a, old: Number(getComputedStyle(b).opacity), oldRole: b.getAttribute('data-role') });
+            if (performance.now() - t0 > 3000) {
+              clearInterval(id);
+              res(out);
+            }
+          }, 30);
+        }),
+    );
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'next' });
-    await tvPage.locator('.tv-ex-main .tv-exercise', { hasText: 'Beta Row' }).waitFor({ timeout: 8000 });
-    const animName = await tvPage.evaluate(() => getComputedStyle(document.querySelector('.tv-promote')).animationName);
-    ok('when the block changes the new exercises glide up into place (animated hand-over)', animName === 'tvpromote', animName);
-    await sleep(1500);
-    const second = await metrics();
-    ok('...and arrive at full size, with the preview closed again until it is time', second.curText === 'Beta Row' && second.curSize > closed.curSize * 0.9 && second.open === 'false', JSON.stringify(second));
+    await tvPage.waitForFunction(() => window.__nextLayer?.getAttribute('data-role') === 'cur', null, { timeout: 8000 });
+    await sleep(300);
+    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-4-handover.png` });
+    const frames = (await handover).filter(f => f.role === 'cur');
+    const grow = frames.map(f => f.s);
+    ok('when the block changes, the next block glides up into the main spot (the same element, not a new one)', frames.length >= 12 && grow.filter(s => s > Math.min(...grow) + 0.01 && s < 0.995).length >= 8, `${frames.length} frames, scales ${grow.filter((_, i) => i % 6 === 0).map(s => s.toFixed(2))}`);
+    ok('...growing from about nine tenths to full size, moving one way only', Math.min(...grow) < 0.95 && grow[grow.length - 1] > 0.99 && grow.every((s, i) => i === 0 || s >= grow[i - 1] - 0.002), `${Math.min(...grow)} -> ${grow[grow.length - 1]}`);
+    ok('...while the old block fades away', frames.some(f => f.old < 0.9 && f.old > 0.1) && frames[frames.length - 1].old < 0.02 && frames[frames.length - 1].oldRole === 'prev', JSON.stringify(frames.filter((_, i) => i % 8 === 0).map(f => [f.t, +f.old.toFixed(2)])));
+    await sleep(1200);
+    const second = await snap();
+    ok('...and arrives in the middle at full size, with the preview closed again until it is time', second.curText === 'Beta Row' && second.cur.scale > 0.99 && second.open === 'false' && Math.abs(mid(second.curBox) - (second.stage.top + second.stage.height / 2)) < second.stage.height * 0.18, JSON.stringify({ t: second.curText, cur: second.cur, open: second.open }));
+    ok('...and the old block is gone from the page', !second.pageText.includes('Alpha Press'), second.pageText.slice(0, 200));
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'next' });
-    await tvPage.locator('.tv-ex-main .tv-exercise', { hasText: 'Gamma Curl' }).waitFor({ timeout: 8000 });
-    ok('on the last block there is nothing to preview', (await tvPage.getByTestId('tv-preview').count()) === 0);
+    await curEx('Gamma Curl').waitFor({ timeout: 8000 });
+    await sleep(1300);
+    ok('on the last block there is nothing to preview', (await tvPage.locator('.tv-layer[data-role="next"]').count()) === 0);
+    ok('...and it sits alone in the middle', (await snap()).cur.scale > 0.99);
 
     // Per TV: switched off, nothing is shown, even with seconds to go.
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'restart' });
     await setSettings({ nextPreview: { enabled: false, seconds: 20 } });
-    await tvPage.locator('.tv-ex-main .tv-exercise', { hasText: 'Alpha Press' }).waitFor({ timeout: 8000 });
+    await curEx('Alpha Press').waitFor({ timeout: 8000 });
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'add', seconds: -20 });
     await sleep(2500);
-    ok('the preview can be switched off for a TV', (await tvPage.getByTestId('tv-preview').count()) === 0);
-    await setSettings({ nextPreview: { enabled: true, seconds: 20 } });
+    const off = await snap();
+    ok('the preview can be switched off for a TV', off.open === 'false' && off.cur.scale > 0.99 && off.next?.visibility === 'hidden' && off.nextLayerText === '', JSON.stringify({ open: off.open, scale: off.cur.scale }));
+
+    // The "exercises first" layout puts the exercises under a smaller timer instead of beside it: same animation, different shape.
+    await setSettings({ layout: 'exercise', nextPreview: { enabled: true, seconds: 20 } });
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'restart' });
+    await curEx('Alpha Press').waitFor({ timeout: 8000 });
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'add', seconds: -15 });
+    await tvPage.waitForFunction(() => document.querySelector('[data-testid="tv-stage"]')?.getAttribute('data-open') === 'true', null, { timeout: 8000 });
+    await sleep(2200);
+    const ex = await snap();
+    await tvPage.screenshot({ path: `${SHOTS}${ENGINE}-tv-next-5-exercise-layout.png` });
+    const view = tvPage.viewportSize();
+    ok('"exercises first" layout: the next block shows under the current one, fully inside the screen', ex.next.opacity > 0.98 && ex.nextText === 'Beta Row' && ex.eyebrowBox.top > ex.curRepsBox.bottom - 1 && ex.nextRepsBox.bottom < view.height - 40 && ex.curBox.top > 0, JSON.stringify({ cur: ex.curBox, eyebrow: ex.eyebrowBox, next: ex.nextRepsBox, h: view.height }));
+    await setSettings({ layout: 'split', nextPreview: { enabled: true, seconds: 20 } });
   });
 
   await section(tvPage, '7c. Workout complete stays up for the set time, then the TV returns to the idle screen', async () => {
@@ -762,8 +970,12 @@ try {
     const shown = (Date.now() - t0) / 1000;
     ok(`...after about ${shown.toFixed(0)} seconds in all`, shown >= 4.5 && shown < 13, shown.toFixed(1));
     if (canCountDown) {
-      ok('the idle screen counts down to the next workout', await waitText(t => /Next up/i.test(t) && /\d+:\d{2}:\d{2}/.test(t), 14000));
+      // Under an hour it reads m:ss, over an hour h:mm:ss (this test's own 3:30 PM workouts can be the next one, so both are fine).
       const countdown = tvPage.getByTestId('idle-countdown');
+      const counting = async () => /Next up/i.test((await countdown.innerText().catch(() => '')) ?? '') && /\d+:\d{2}(:\d{2})?\s*$/.test(((await countdown.innerText().catch(() => '')) ?? '').trim());
+      let shownCountdown = false;
+      for (let i = 0; i < 35 && !(shownCountdown = await counting()); i++) await sleep(400);
+      ok('the idle screen counts down to the next workout', shownCountdown);
       const a = (await countdown.innerText()).replace(/\s+/g, ' ');
       await sleep(2100);
       const b = (await countdown.innerText()).replace(/\s+/g, ' ');

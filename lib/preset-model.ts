@@ -22,6 +22,8 @@ export interface Preset {
   plan: PlanNode[];
   /** Group names only: the coaches in charge change from day to day, so they are chosen on each workout. */
   groups: SessionGroup[];
+  /** Place in its folder's list (0 first). Presets nobody has put in order yet all share 0 and fall back to A to Z. */
+  position: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -89,10 +91,47 @@ export interface PresetGroup {
 }
 
 const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+/** The order people chose by dragging; presets nobody has moved yet keep A to Z among themselves. */
+const byPlace = (a: Preset, b: Preset) => a.position - b.position || byName(a, b);
 
 /**
- * The list the left panel draws: folders A to Z, each with its presets A to Z, then the presets that are in no folder.
- * A search keeps the presets whose name, team or title match, and hides the folders left empty. Without one, empty
+ * Where a dragged preset lands: the folder's list with `moving` taken out and put back just before `beforeId`
+ * (or at the very end when `beforeId` is null or no longer in the list).
+ */
+export function placeBefore(ids: string[], moving: string, beforeId: string | null): string[] {
+  if (beforeId === moving && ids.includes(moving)) return [...ids]; // dropped on itself: stays where it is
+  const rest = ids.filter(id => id !== moving);
+  const at = beforeId === null ? -1 : rest.indexOf(beforeId);
+  return at === -1 ? [...rest, moving] : [...rest.slice(0, at), moving, ...rest.slice(at)];
+}
+
+/** The same list with one entry moved a step up (-1) or down (1). Returns it unchanged at either end. */
+export function stepInList(ids: string[], id: string, step: -1 | 1): string[] {
+  const from = ids.indexOf(id);
+  const to = from + step;
+  if (from === -1 || to < 0 || to >= ids.length) return ids;
+  const out = [...ids];
+  [out[from], out[to]] = [out[to], out[from]];
+  return out;
+}
+
+/** What the screen shows straight after a reorder, before the server has answered: these presets, in this folder, in this order. */
+export function withOrder(presets: Preset[], folderId: string | null, ids: string[]): Preset[] {
+  const place = new Map(ids.map((id, i) => [id, i]));
+  return presets.map(p => (place.has(p.id) ? { ...p, folderId, position: place.get(p.id)! } : p));
+}
+
+/** The ids of one folder's presets in the order the list shows them (folderId null = presets in no folder). */
+export function folderOrder(presets: Preset[], folderId: string | null): string[] {
+  return presets
+    .filter(p => p.folderId === folderId)
+    .sort(byPlace)
+    .map(p => p.id);
+}
+
+/**
+ * The list the left panel draws: folders A to Z, each with its presets in the order the coaches arranged them (A to Z until
+ * someone drags), then the presets that are in no folder. A search keeps the presets whose name, team or title match, and hides the folders left empty. Without one, empty
  * folders stay visible (a new folder has to be there to put things in).
  */
 export function arrangePresets(folders: PresetFolder[], presets: Preset[], query = ''): PresetGroup[] {
@@ -102,9 +141,9 @@ export function arrangePresets(folders: PresetFolder[], presets: Preset[], query
   const known = new Set(folders.map(f => f.id));
   const groups: PresetGroup[] = [...folders]
     .sort(byName)
-    .map(folder => ({ folder, presets: shown.filter(p => p.folderId === folder.id).sort(byName) }))
+    .map(folder => ({ folder, presets: shown.filter(p => p.folderId === folder.id).sort(byPlace) }))
     .filter(g => !q || g.presets.length > 0);
-  const loose = shown.filter(p => p.folderId === null || !known.has(p.folderId)).sort(byName);
+  const loose = shown.filter(p => p.folderId === null || !known.has(p.folderId)).sort(byPlace);
   if (loose.length > 0) groups.push({ folder: null, presets: loose });
   return groups;
 }

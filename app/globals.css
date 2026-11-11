@@ -125,10 +125,8 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 
 .tv-time { font-weight: 800; line-height: 0.9; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; font-size: 26vmin; font-size: clamp(4rem, calc(27vmin * var(--tv-scale, 1) * var(--time-factor, 1)), 60rem); }
 .tv-phase { font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; color: var(--phase); font-size: 4.2vmin; font-size: clamp(1rem, calc(4.2vmin * var(--tv-scale, 1)), 9rem); }
-/* --ex-shrink is a registered number so the browser can animate it: the exercise text glides smaller instead of jumping. */
-@property --ex-shrink { syntax: '<number>'; inherits: true; initial-value: 1; }
-.tv-exercise { font-weight: 800; line-height: 1.02; letter-spacing: -0.02em; font-size: 8.5vmin; font-size: clamp(1.4rem, calc(9vmin * var(--tv-scale, 1) * var(--ex-factor, 1) * var(--ex-shrink, 1)), 18rem); }
-.tv-reps { font-weight: 800; color: var(--accent); line-height: 1.05; font-size: 7.5vmin; font-size: clamp(1.2rem, calc(7.5vmin * var(--tv-scale, 1) * var(--ex-factor, 1) * var(--ex-shrink, 1)), 16rem); }
+.tv-exercise { font-weight: 800; line-height: 1.02; letter-spacing: -0.02em; font-size: 8.5vmin; font-size: clamp(1.4rem, calc(9vmin * var(--tv-scale, 1) * var(--ex-factor, 1)), 18rem); }
+.tv-reps { font-weight: 800; color: var(--accent); line-height: 1.05; font-size: 7.5vmin; font-size: clamp(1.2rem, calc(7.5vmin * var(--tv-scale, 1) * var(--ex-factor, 1)), 16rem); }
 .tv-notes { color: var(--text-2); font-size: 3.4vmin; font-size: clamp(1rem, calc(3.4vmin * var(--tv-scale, 1)), 7rem); }
 .tv-meta { color: var(--text-2); font-size: 2.6vmin; font-size: clamp(0.8rem, calc(2.6vmin * var(--tv-scale, 1)), 5rem); }
 .tv-urgent { color: var(--danger); }
@@ -137,19 +135,32 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 .tv-fade { animation: tvfade 0.6s ease both; }
 @keyframes tvfade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
-/* The next block arrives: its text grows up from the "next" spot into the main spot. */
-.tv-promote { animation: tvpromote 0.9s cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: left top; }
-@keyframes tvpromote { from { opacity: 0.3; transform: translateY(14vmin) scale(0.72); } to { opacity: 1; transform: none; } }
-
-/* Shortly before a block ends: the current exercises shrink and slide up, a divider draws in, and the next block rises underneath. */
-.tv-ex-main { transition: --ex-shrink 0.9s cubic-bezier(0.22, 1, 0.36, 1); }
-.tv-preview { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.9s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.6s ease 0.15s; }
-.tv-preview[data-open='true'] { grid-template-rows: 1fr; opacity: 1; }
-.tv-preview > div { min-height: 0; overflow: hidden; }
-.tv-divider { height: 0.8vmin; min-height: 4px; border-radius: 999px; background: var(--phase); transform: scaleX(0); transform-origin: left center; transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.1s; }
-.tv-preview[data-open='true'] .tv-divider { transform: scaleX(1); }
-.tv-preview-body { opacity: 0; transform: translateY(4vmin); transition: opacity 0.7s ease 0.3s, transform 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.2s; }
-.tv-preview[data-open='true'] .tv-preview-body { opacity: 1; transform: none; }
+/* The exercises: three layers (the block that ended, this one, the next one) that stay on screen and glide between places.
+   Position and size come from components/tv/ExerciseStage.tsx as transforms, so nothing re-flows while it moves.
+   Shortly before a block ends, this block rises and shrinks a little, a line draws in, and the next block comes up under it.
+   When the block changes, the next one glides into the middle and grows to full size while the old one fades away. */
+.tv-stage { position: relative; }
+.tv-layer {
+  position: absolute; left: 0; top: 0; width: 100%; transform-origin: 0 0;
+  transition-property: transform, opacity, visibility; /* visibility flips only once the fade has finished */
+  transition-duration: 1.05s, 0.6s, 0.6s;
+  transition-timing-function: cubic-bezier(0.45, 0, 0.15, 1), ease, linear;
+}
+.tv-layer[data-role='next'][data-shown='true'] { transition-delay: 0.12s, 0.3s, 0.3s; } /* it rises a moment after this block starts moving up */
+.tv-layer[data-role='prev'] { transition-duration: 1.05s, 0.45s, 0.45s; }
+.tv-layer-body { animation: tvrise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.tv-layer-body:not([data-empty='true']) { border-left: 0.8vmin solid var(--bar, var(--phase)); padding-left: 3vmin; }
+@keyframes tvrise { from { opacity: 0; transform: translateY(3vmin); } to { opacity: 1; transform: none; } }
+/* The little "NEXT · Row · 0:30" label above the upcoming block; only visible while that block is being previewed. */
+.tv-eyebrow { position: absolute; left: 0; bottom: 100%; width: 100%; padding-bottom: 1.6vmin; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; visibility: hidden; transition: opacity 0.35s ease, visibility 0s linear 0.35s; }
+.tv-layer[data-role='next'][data-shown='true'] .tv-eyebrow { opacity: 1; visibility: visible; transition: opacity 0.35s ease 0.45s, visibility 0s linear 0.45s; }
+/* The thin line that draws in between the two blocks. */
+.tv-divider { position: absolute; left: 0; top: 0; width: 100%; height: 0.45vmin; min-height: 3px; opacity: 0; transition: opacity 0.4s ease; }
+.tv-divider[data-armed='true'] { transition-property: transform, opacity; transition-duration: 1.05s, 0.4s; transition-timing-function: cubic-bezier(0.45, 0, 0.15, 1), ease; }
+.tv-divider[data-on='true'] { opacity: 1; }
+.tv-divider > i { display: block; height: 100%; border-radius: 999px; background: var(--phase); opacity: 0.6; transform: scaleX(0); transform-origin: left center; transition: transform 0.35s ease; }
+/* It draws in only once the current block has nearly settled above it, so it never cuts across the text on the way. */
+.tv-divider[data-on='true'] > i { transform: scaleX(1); transition: transform 0.7s cubic-bezier(0.45, 0, 0.15, 1) 0.7s; }
 
 /* The big "Full screen" button gently glows so nobody can miss it. */
 .tv-attention { animation: tvattention 2.4s ease-in-out infinite; }
@@ -160,8 +171,8 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 @keyframes tvswitch { from { transform: scale(1); } to { transform: scale(1.04); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .tv-urgent, .tv-fade, .tv-promote, .tv-attention, .tv-switch { animation: none; }
-  .tv-ex-main, .tv-preview, .tv-divider, .tv-preview-body { transition: none; }
+  .tv-urgent, .tv-fade, .tv-attention, .tv-switch, .tv-layer-body { animation: none; }
+  .tv-layer, .tv-eyebrow, .tv-divider, .tv-divider > i { transition: none; }
 }
 
 /* Compact variant: the same timer inside a card (phone remote), sized by its container instead of the whole screen. */
@@ -172,6 +183,8 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 .tv-compact .tv-reps { font-size: clamp(1.2rem, 5vw, 1.8rem); }
 .tv-compact .tv-notes { font-size: 0.95rem; }
 .tv-compact .tv-meta { font-size: 0.8rem; }
+.tv-compact .tv-layer-body:not([data-empty='true']) { border-left-width: 4px; padding-left: 12px; }
+.tv-compact .tv-eyebrow { padding-bottom: 8px; }
 .tv-compact .bar { height: 6px; }
 
 .bar { height: 0.9vmin; min-height: 6px; border-radius: 999px; background: var(--bg-3); overflow: hidden; }

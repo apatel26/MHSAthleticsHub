@@ -303,42 +303,47 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
       </div>
       <div className="min-w-0">
       <div className="card mb-6 p-3">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div role="group" aria-label="Calendar view" className="inline-flex rounded-xl border border-line bg-bg p-0.5">
-            {(['week', 'month'] as const).map(v => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={view === v}
-                data-testid={`view-${v}`}
-                onClick={() => rememberView(v)}
-                className={`rounded-[0.6rem] px-3 py-1 text-sm font-semibold transition ${view === v ? 'bg-accent-sub text-accent' : 'text-ink-2 hover:bg-bg-3'}`}
-              >
-                {v === 'week' ? 'Week' : 'Month'}
+        {/* Phone: two tidy rows (view + arrows, then the range and the date box). From "sm" up it is one row. */}
+        <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+          <div className="flex items-center justify-between gap-2 sm:justify-start">
+            <div role="group" aria-label="Calendar view" className="inline-flex rounded-xl border border-line bg-bg p-0.5">
+              {(['week', 'month'] as const).map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={view === v}
+                  data-testid={`view-${v}`}
+                  onClick={() => rememberView(v)}
+                  className={`rounded-[0.6rem] px-3 py-1 text-sm font-semibold transition ${view === v ? 'bg-accent-sub text-accent' : 'text-ink-2 hover:bg-bg-3'}`}
+                >
+                  {v === 'week' ? 'Week' : 'Month'}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button className="btn btn-ghost btn-sm" onClick={() => step(-1)} aria-label={`Previous ${view}`}>
+                <ChevronLeft size={16} />
               </button>
-            ))}
+              <button className="btn btn-ghost btn-sm" onClick={() => setDate(today)}>
+                Today
+              </button>
+              <button className="btn btn-ghost btn-sm" onClick={() => step(1)} aria-label={`Next ${view}`}>
+                <ChevronRight size={16} />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button className="btn btn-ghost btn-sm" onClick={() => step(-1)} aria-label={`Previous ${view}`}>
-              <ChevronLeft size={16} />
-            </button>
-            <button className="btn btn-ghost btn-sm" onClick={() => setDate(today)}>
-              Today
-            </button>
-            <button className="btn btn-ghost btn-sm" onClick={() => step(1)} aria-label={`Next ${view}`}>
-              <ChevronRight size={16} />
-            </button>
+          <div className="flex min-w-0 items-center justify-between gap-2 sm:flex-1">
+            <span className="min-w-0 whitespace-nowrap text-base font-bold" aria-live="polite" data-testid="range-label">
+              {view === 'month' ? monthLabel(date) : weekLabel(weekStart)}
+            </span>
+            <input
+              type="date"
+              className="input !w-auto shrink-0"
+              value={date}
+              aria-label="Jump to date"
+              onChange={e => isYmd(e.target.value) && setDate(e.target.value)}
+            />
           </div>
-          <span className="min-w-0 flex-1 text-sm font-bold sm:text-base" aria-live="polite" data-testid="range-label">
-            {view === 'month' ? monthLabel(date) : weekLabel(weekStart)}
-          </span>
-          <input
-            type="date"
-            className="input !w-auto"
-            value={date}
-            aria-label="Jump to date"
-            onChange={e => isYmd(e.target.value) && setDate(e.target.value)}
-          />
         </div>
         {grid ? (
           <MonthView grid={grid} date={date} today={today} byDate={byDate} onPick={setDate} />

@@ -1,12 +1,12 @@
 'use client';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { BookMarked, CalendarPlus, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, GripVertical, Pencil, Search, Trash2 } from 'lucide-react';
+import { BookMarked, CalendarPlus, ChevronDown, ChevronRight, ChevronUp, Folder, FolderOpen, FolderPlus, GripVertical, Pencil, Search, Trash2 } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { ApplyPresetModal, EditPresetModal, FolderModal } from '@/components/PresetModals';
 import { Spinner } from '@/components/ui';
 import type { PresetsData } from '@/components/usePresets';
-import { arrangePresets, describePreset, type Preset, type PresetFolder } from '@/lib/preset-model';
+import { arrangePresets, describePreset, folderOrder, placeBefore, stepInList, withOrder, type Preset, type PresetFolder } from '@/lib/preset-model';
 
 const NO_FOLDER = 'none';
 
@@ -20,6 +20,7 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropOn, setDropOn] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<{ id: string; before: boolean } | null>(null); // the preset a drag is hovering, and which half
   const [applying, setApplying] = useState<Preset | null>(null);
   const [editing, setEditing] = useState<Preset | null>(null);
   const [folderModal, setFolderModal] = useState<{ folder: PresetFolder | null } | null>(null);
@@ -59,17 +60,40 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
     await data.reload();
   }
 
-  /** Drag and drop: shows the move at once, then tells the server (and puts things back if that fails). */
-  async function move(presetId: string, folderId: string | null) {
-    const p = data.presets.find(x => x.id === presetId);
-    if (!p || p.folderId === folderId) return;
-    data.setPresets(list => list.map(x => (x.id === presetId ? { ...x, folderId } : x)));
+  /** Shows the new order at once, then tells the server (and puts things back if that fails). */
+  async function reorder(folderId: string | null, ids: string[]) {
+    data.setPresets(list => withOrder(list, folderId, ids));
     try {
-      await apiFetch(`/api/presets/${presetId}`, { method: 'PATCH', body: { folderId } });
+      const r = await apiFetch<{ ok: boolean; ordered?: boolean }>('/api/presets/reorder', { method: 'POST', body: { folderId, ids } });
+      if (r.ordered === false) {
+        // The folder move was saved, but this database cannot keep a custom order yet.
+        toast('Moved. To keep your own order inside a folder, the database needs one small update first (the sort_order line in supabase/schema.sql).');
+        await data.reload();
+      }
     } catch (e) {
       toast.error(errorMessage(e));
       await data.reload();
     }
+  }
+
+  /**
+   * A preset was dropped: right before another preset (beforeId), or at the end of a folder (beforeId null). Works across
+   * folders too. Dropping it exactly where it already was does nothing.
+   */
+  function drop(presetId: string, folderId: string | null, beforeId: string | null) {
+    const p = data.presets.find(x => x.id === presetId);
+    if (!p) return;
+    const current = folderOrder(data.presets, folderId);
+    const ids = placeBefore(current, presetId, beforeId);
+    if (p.folderId === folderId && ids.every((id, i) => id === current[i])) return;
+    void reorder(folderId, ids);
+  }
+
+  /** The Move up / Move down buttons: the same thing as dragging, for phones and keyboards. */
+  function step(g: { folder: PresetFolder | null; presets: Preset[] }, p: Preset, by: -1 | 1) {
+    const ids = g.presets.map(x => x.id);
+    const next = stepInList(ids, p.id, by);
+    if (next !== ids) void reorder(g.folder?.id ?? null, next);
   }
 
   return (
@@ -83,7 +107,7 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
           data-testid="presets-toggle"
         >
           <BookMarked size={18} className="shrink-0 text-accent" />
-          <span className="truncate">Workout presets</span>
+          <span className="truncate">Presets</span>
           {data.status === 'ready' ? <span className="chip">{data.presets.length}</span> : null}
           <ChevronDown size={16} className={`shrink-0 text-ink-3 transition lg:hidden ${open ? 'rotate-180' : ''}`} aria-hidden />
         </button>
@@ -155,8 +179,9 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
                       e.preventDefault();
                       const id = dragId ?? e.dataTransfer.getData('text/plain');
                       setDropOn(null);
+                      setDropAt(null);
                       setDragId(null);
-                      if (id) void move(id, g.folder?.id ?? null);
+                      if (id) drop(id, g.folder?.id ?? null, null); // not on a preset: it goes to the end of this folder
                     }}
                     className={`rounded-xl border p-1 transition ${dropOn === key ? 'border-accent bg-accent-sub' : 'border-transparent'}`}
                   >
@@ -189,8 +214,9 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
                     {expanded ? (
                       g.presets.length > 0 ? (
                         <ul className="mt-1 space-y-1.5">
-                          {g.presets.map(p => {
+                          {g.presets.map((p, i) => {
                             const about = describePreset(p);
+                            const here = dropAt?.id === p.id ? dropAt : null;
                             return (
                               <li
                                 key={p.id}
@@ -203,9 +229,41 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
                                 onDragEnd={() => {
                                   setDragId(null);
                                   setDropOn(null);
+                                  setDropAt(null);
+                                }}
+                                onDragOver={e => {
+                                  if (!dragId) return;
+                                  e.preventDefault();
+                                  if (searching) return; // while searching, rows are not drop spots: the folder takes it
+                                  e.stopPropagation(); // the row decides where it goes, not the folder around it
+                                  if (dragId === p.id) {
+                                    setDropAt(null);
+                                    return;
+                                  }
+                                  const r = e.currentTarget.getBoundingClientRect();
+                                  const before = e.clientY < r.top + r.height / 2;
+                                  setDropOn(null);
+                                  setDropAt(cur => (cur?.id === p.id && cur.before === before ? cur : { id: p.id, before }));
+                                }}
+                                onDragLeave={e => {
+                                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropAt(cur => (cur?.id === p.id ? null : cur));
+                                }}
+                                onDrop={e => {
+                                  if (searching) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  const id = dragId ?? e.dataTransfer.getData('text/plain');
+                                  const before = here ? here.before : true;
+                                  setDropOn(null);
+                                  setDropAt(null);
+                                  setDragId(null);
+                                  if (!id || id === p.id) return;
+                                  drop(id, g.folder?.id ?? null, before ? p.id : (g.presets[i + 1]?.id ?? null));
                                 }}
                                 data-testid={`preset-${p.id}`}
-                                className={`rounded-lg border border-line bg-bg p-2.5 ${dragId === p.id ? 'opacity-50' : ''}`}
+                                className={`rounded-lg border border-line bg-bg p-2.5 transition-shadow ${dragId === p.id ? 'opacity-50' : ''} ${
+                                  here ? (here.before ? 'shadow-[0_-3px_0_0_var(--accent)]' : 'shadow-[0_3px_0_0_var(--accent)]') : ''
+                                }`}
                               >
                                 <div className="flex items-start gap-1.5">
                                   <GripVertical size={14} className="mt-0.5 hidden shrink-0 cursor-grab text-ink-3 lg:block" aria-hidden />
@@ -217,6 +275,32 @@ export function PresetsPanel({ data, date, today, onApplied }: { data: PresetsDa
                                       {about}
                                     </p>
                                   </div>
+                                  {!searching && g.presets.length > 1 ? (
+                                    <div className="-my-1 flex shrink-0 flex-col">
+                                      <button
+                                        type="button"
+                                        className="rounded p-1 text-ink-3 hover:bg-bg-3 hover:text-ink disabled:pointer-events-none disabled:opacity-25"
+                                        aria-label={`Move ${p.name} up`}
+                                        title="Move up"
+                                        disabled={i === 0}
+                                        onClick={() => step(g, p, -1)}
+                                        data-testid="preset-up"
+                                      >
+                                        <ChevronUp size={15} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rounded p-1 text-ink-3 hover:bg-bg-3 hover:text-ink disabled:pointer-events-none disabled:opacity-25"
+                                        aria-label={`Move ${p.name} down`}
+                                        title="Move down"
+                                        disabled={i === g.presets.length - 1}
+                                        onClick={() => step(g, p, 1)}
+                                        data-testid="preset-down"
+                                      >
+                                        <ChevronDown size={15} />
+                                      </button>
+                                    </div>
+                                  ) : null}
                                 </div>
                                 <div className="mt-2 flex items-center gap-1.5">
                                   <button type="button" className="btn btn-primary btn-sm flex-1" onClick={() => setApplying(p)} data-testid="preset-apply">

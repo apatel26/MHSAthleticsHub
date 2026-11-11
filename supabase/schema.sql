@@ -198,11 +198,14 @@ create table if not exists ath_presets (
   notes_enc text,
   plan_enc text not null,
   groups_enc text,
+  sort_order integer not null default 0,
   created_by uuid references ath_users (id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 create index if not exists ath_presets_folder_idx on ath_presets (folder_id);
+-- Round 6b: the order coaches drag presets into (inside a folder, or in the "No folder" list). Safe to run again.
+alter table ath_presets add column if not exists sort_order integer not null default 0;
 
 drop trigger if exists ath_preset_folders_touch on ath_preset_folders;
 create trigger ath_preset_folders_touch before update on ath_preset_folders for each row execute function ath_touch_updated_at();

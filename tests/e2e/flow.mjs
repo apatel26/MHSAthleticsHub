@@ -584,6 +584,66 @@ async function main() {
     r = await admin.get('/api/presets');
     check('the list shows the preset in its folder', r.json?.presets?.find(p => p.id === pid)?.folderId === fA && r.json.folders.some(f => f.id === fA), show(r));
 
+    // Putting presets in order (drag and drop, or the Move up / Move down buttons)
+    r = await anon.post('/api/presets/reorder', { folderId: null, ids: [pid] });
+    check('without a sign-in, putting presets in order is closed (401)', r.status === 401, show(r));
+    r = await admin.post('/api/presets/reorder', { folderId: null, ids: [pid] }, { origin: false });
+    check("...and without the site's own Origin it is refused (CSRF)", r.status === 403, show(r));
+    for (const [what, body] of [
+      ['an empty list', { folderId: fA, ids: [] }],
+      ['no folder field', { ids: [pid] }],
+      ['an id that is not an id', { folderId: fA, ids: ['nope'] }],
+      ['the same preset twice', { folderId: fA, ids: [pid, pid] }],
+      ['unknown fields', { folderId: fA, ids: [pid], extra: 1 }],
+    ]) {
+      r = await admin.post('/api/presets/reorder', body);
+      check(`ordering is refused for ${what} (400)`, r.status === 400, show(r));
+    }
+    r = await admin.post('/api/presets/reorder', { folderId: fA, ids: [pid, NO_SUCH] });
+    check('a preset that was just deleted is "not found" (404 PRESET_NOT_FOUND), and nothing is changed', r.status === 404 && r.json?.code === 'PRESET_NOT_FOUND', show(r));
+
+    // Two more presets in the same folder, so there is something to put in order.
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: `Order B ${stamp}`, folderId: fA });
+    const pidB = r.json?.preset?.id;
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: `Order C ${stamp}`, folderId: fA });
+    const pidC = r.json?.preset?.id;
+    check('two more presets saved in the same folder', !!pidB && !!pidC, show(r));
+    let pidD = null;
+    const place = async () => {
+      const list = (await admin.get('/api/presets')).json?.presets ?? [];
+      return { rows: list.filter(p => [pid, pidB, pidC, pidD].includes(p.id)), by: id => list.find(p => p.id === id) };
+    };
+
+    r = await admin.post('/api/presets/reorder', { folderId: fA, ids: [pidC, pid, pidB] });
+    if (r.status === 503 && r.json?.code === 'ORDER_NOT_READY') {
+      check('until the database has the sort_order column, ordering says so plainly (503 ORDER_NOT_READY) and nothing else breaks', /database update/i.test(r.json?.error ?? ''), show(r));
+      console.log('  - skipped: the rest of the ordering checks need the sort_order column (run the "Round 6b" line from supabase/schema.sql on this database)');
+      r = await admin.post('/api/presets/reorder', { folderId: fB, ids: [pidB] });
+      check('...but moving a preset into another folder still works, and the answer says the order was not kept', r.status === 200 && r.json?.ordered === false && (await place()).by(pidB)?.folderId === fB, show(r));
+    } else {
+      check('put three presets in order inside a folder', r.status === 200 && r.json?.ok === true && r.json?.ordered === true, show(r));
+      let pl = await place();
+      check('...and the list now reports that order', pl.by(pidC)?.position === 0 && pl.by(pid)?.position === 1 && pl.by(pidB)?.position === 2, JSON.stringify(pl.rows.map(p => [p.name, p.position])));
+      r = await admin.post('/api/presets', { fromSessionId: gsid0, name: `Order D ${stamp}`, folderId: fA });
+      pidD = r.json?.preset?.id ?? null;
+      check('a preset saved later goes to the end of the folder', r.status === 200 && r.json?.preset?.position === 3, show(r));
+      r = await admin.post('/api/presets/reorder', { folderId: fB, ids: [pidD, pidB] });
+      check('dropping presets into another folder moves them there, in that order', r.status === 200, show(r));
+      pl = await place();
+      check('...they are now in the other folder, first and second', pl.by(pidD)?.folderId === fB && pl.by(pidD)?.position === 0 && pl.by(pidB)?.folderId === fB && pl.by(pidB)?.position === 1, JSON.stringify([pl.by(pidD), pl.by(pidB)].map(p => [p?.folderId, p?.position])));
+      check('...and the rest stay where they were', pl.by(pidC)?.folderId === fA && pl.by(pid)?.folderId === fA && pl.by(pidC)?.position === 0 && pl.by(pid)?.position === 1);
+      r = await admin.patch(`/api/presets/${pidD}`, { folderId: fA });
+      check('moving one with Edit puts it at the end of the other folder', r.status === 200 && r.json?.preset?.folderId === fA && r.json.preset.position === 2, show(r));
+      r = await admin.patch(`/api/presets/${pidD}`, { name: `Order D2 ${stamp}` });
+      check('renaming it keeps its place', r.status === 200 && r.json?.preset?.position === 2, show(r));
+      r = await admin.post('/api/presets/reorder', { folderId: NO_SUCH, ids: [pidD] });
+      check('ordering into a folder that does not exist is refused (404 FOLDER_NOT_FOUND)', r.status === 404 && r.json?.code === 'FOLDER_NOT_FOUND', show(r));
+      r = await admin.post('/api/presets/reorder', { folderId: null, ids: [pidD, pidC] });
+      pl = await place();
+      check('the "no folder" list can be put in order too', r.status === 200 && pl.by(pidD)?.folderId === null && pl.by(pidD)?.position === 0 && pl.by(pidC)?.position === 1, show(r));
+    }
+    for (const extra of [pidB, pidC, pidD]) if (extra) await admin.del(`/api/presets/${extra}`); // back to the one preset the checks below expect
+
     // Applying it to days
     const A1 = addDays(TODAY, 40);
     const A2 = addDays(TODAY, 41);

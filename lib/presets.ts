@@ -30,6 +30,8 @@ interface PresetRow {
   notes_enc: string | null;
   plan_enc: string;
   groups_enc: string | null;
+  /** Missing until the database has been given the sort_order column; reads treat that as 0. */
+  sort_order?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -67,6 +69,7 @@ const toPreset = (row: PresetRow): Preset => ({
   notes: decryptOpt(row.notes_enc, AAD.notes) ?? '',
   plan: decryptJson<PlanNode[]>(row.plan_enc, AAD.plan),
   groups: row.groups_enc ? decryptJson<SessionGroup[]>(row.groups_enc, AAD.groups) : [],
+  position: row.sort_order ?? 0,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -133,6 +136,23 @@ function folderGone(error: Failure): boolean {
   return !!error && error.code === '23503';
 }
 
+/** True when the database has not been given the sort_order column yet (the one-line update in supabase/schema.sql). */
+export function orderColumnMissing(error: Failure): boolean {
+  if (!error) return false;
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  return /sort_order/.test(error.message) && /does not exist|schema cache|could not find/i.test(error.message);
+}
+
+const ORDER_NOT_READY = 'Putting presets in order needs one small database update first. Run the sort_order line from supabase/schema.sql in Supabase, then reload this page.';
+
+/** The place at the end of a folder's list, or null while the database has no sort_order column (then order stays A to Z). */
+async function nextPosition(folderId: string | null): Promise<number | null> {
+  const q = db().from('ath_presets').select('sort_order');
+  const res = await (folderId === null ? q.is('folder_id', null) : q.eq('folder_id', folderId));
+  if (res.error) return null;
+  return ((res.data ?? []) as Array<{ sort_order: number | null }>).reduce((most, r) => Math.max(most, r.sort_order ?? 0), -1) + 1;
+}
+
 /** Saves a workout as a preset: everything but the date and the coaches in charge of each group. */
 export async function createPresetFromSession(session: TeamSession, input: { name: string; folderId: string | null }, userId: string): Promise<Preset> {
   const count = await db().from('ath_presets').select('id', { count: 'exact', head: true });
@@ -140,9 +160,11 @@ export async function createPresetFromSession(session: TeamSession, input: { nam
   if ((count.count ?? 0) >= MAX_PRESETS) throw new ApiError(400, `You can have up to ${MAX_PRESETS} presets. Delete some you no longer use.`, 'TOO_MANY_PRESETS');
 
   const c = presetContent(session);
+  const place = await nextPosition(input.folderId); // a new preset goes to the end of its folder's list
   const res = await db()
     .from('ath_presets')
     .insert({
+      ...(place === null ? {} : { sort_order: place }),
       folder_id: input.folderId,
       name_enc: encrypt(collapse(input.name), AAD.name),
       start_time: c.startTime,
@@ -163,12 +185,55 @@ export async function createPresetFromSession(session: TeamSession, input: { nam
 export async function updatePreset(id: string, patch: { name?: string; folderId?: string | null }): Promise<Preset> {
   const cols: Record<string, unknown> = {};
   if (patch.name !== undefined) cols.name_enc = encrypt(collapse(patch.name), AAD.name);
-  if (patch.folderId !== undefined) cols.folder_id = patch.folderId;
+  if (patch.folderId !== undefined) {
+    cols.folder_id = patch.folderId;
+    // Moved to another folder: it joins the end of that folder's list. (Saving the same folder again leaves its place alone.)
+    const now = await getPreset(id);
+    if (now && now.folderId !== patch.folderId) {
+      const place = await nextPosition(patch.folderId);
+      if (place !== null) cols.sort_order = place;
+    }
+  }
   const res = await db().from('ath_presets').update(cols).eq('id', id).select('*').maybeSingle();
   if (folderGone(res.error)) throw new ApiError(404, 'That folder no longer exists.', 'FOLDER_NOT_FOUND');
   const row = check(res, 'update preset') as PresetRow | null;
   if (!row) throw new ApiError(404, 'Preset not found');
   return toPreset(row);
+}
+
+/**
+ * Puts these presets in this order inside one folder (folderId null = no folder). Anything that came from another folder is
+ * moved in as well, so one call covers "reorder" and "drag into another folder at this spot".
+ */
+export async function reorderPresets(folderId: string | null, ids: string[]): Promise<{ ordered: boolean }> {
+  const found = check(await db().from('ath_presets').select('id, folder_id').in('id', ids), 'find presets to reorder') as Array<{ id: string; folder_id: string | null }>;
+  if (found.length !== ids.length) throw new ApiError(404, 'One of those presets was just deleted. The list has been refreshed.', 'PRESET_NOT_FOUND');
+  const moving = found.filter(r => r.folder_id !== folderId).map(r => r.id);
+
+  const BATCH = 25;
+  for (let from = 0; from < ids.length; from += BATCH) {
+    const results = await Promise.all(
+      ids.slice(from, from + BATCH).map((id, i) => db().from('ath_presets').update({ folder_id: folderId, sort_order: from + i }).eq('id', id).select('id')),
+    );
+    for (const r of results) {
+      if (orderColumnMissing(r.error)) return moveOnly(folderId, moving);
+      if (folderGone(r.error)) throw new ApiError(404, 'That folder no longer exists.', 'FOLDER_NOT_FOUND');
+      check(r, 'reorder presets');
+    }
+  }
+  return { ordered: true };
+}
+
+/**
+ * The database has no sort_order column yet (so nothing above was written). Moving presets between folders still works
+ * without it; keeping a custom order inside a folder needs the column, so a pure reorder is answered with a clear 503.
+ */
+async function moveOnly(folderId: string | null, moving: string[]): Promise<{ ordered: boolean }> {
+  if (moving.length === 0) throw new ApiError(503, ORDER_NOT_READY, 'ORDER_NOT_READY');
+  const res = await db().from('ath_presets').update({ folder_id: folderId }).in('id', moving).select('id');
+  if (folderGone(res.error)) throw new ApiError(404, 'That folder no longer exists.', 'FOLDER_NOT_FOUND');
+  check(res, 'move presets');
+  return { ordered: false };
 }
 
 export async function deletePreset(id: string): Promise<void> {

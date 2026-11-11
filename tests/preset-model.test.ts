@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { arrangePresets, defaultPresetName, describePreset, duplicateDates, presetContent, sessionsFromPreset, type Preset, type PresetFolder } from '@/lib/preset-model';
+import {
+  arrangePresets,
+  defaultPresetName,
+  describePreset,
+  duplicateDates,
+  folderOrder,
+  placeBefore,
+  presetContent,
+  sessionsFromPreset,
+  stepInList,
+  withOrder,
+  type Preset,
+  type PresetFolder,
+} from '@/lib/preset-model';
 import type { PlanNode } from '@/lib/timer/engine';
 
 const plan: PlanNode[] = [
@@ -17,6 +30,7 @@ const preset = (over: Partial<Preset> = {}): Preset => ({
   notes: 'Bring straps',
   plan,
   groups: [{ id: 'g1', name: 'Group A', coachIds: [] }],
+  position: 0,
   createdAt: '',
   updatedAt: '',
   ...over,
@@ -123,6 +137,67 @@ describe('arrangePresets', () => {
     expect(g[0].presets.map(p => p.id)).toEqual(['b']);
     expect(arrangePresets(folders, presets, 'legs')[0].presets[0].id).toBe('b');
     expect(arrangePresets(folders, presets, 'nothing like this')).toEqual([]);
+  });
+});
+
+describe('putting presets in order', () => {
+  it('placeBefore drops a preset just before another, or at the end', () => {
+    const list = ['a', 'b', 'c', 'd'];
+    expect(placeBefore(list, 'd', 'b')).toEqual(['a', 'd', 'b', 'c']);
+    expect(placeBefore(list, 'a', 'd')).toEqual(['b', 'c', 'a', 'd']);
+    expect(placeBefore(list, 'a', null)).toEqual(['b', 'c', 'd', 'a']);
+    expect(placeBefore(list, 'b', 'b')).toEqual(['a', 'b', 'c', 'd']); // before itself: unchanged
+    expect(placeBefore(list, 'a', 'gone')).toEqual(['b', 'c', 'd', 'a']); // the neighbour vanished: goes to the end
+    expect(placeBefore(['a'], 'x', 'a')).toEqual(['x', 'a']); // one that came from another folder joins the list
+    expect(list).toEqual(['a', 'b', 'c', 'd']); // never changes its input
+  });
+
+  it('stepInList moves one place up or down, and stops at the ends', () => {
+    const list = ['a', 'b', 'c'];
+    expect(stepInList(list, 'b', -1)).toEqual(['b', 'a', 'c']);
+    expect(stepInList(list, 'b', 1)).toEqual(['a', 'c', 'b']);
+    expect(stepInList(list, 'a', -1)).toBe(list);
+    expect(stepInList(list, 'c', 1)).toBe(list);
+    expect(stepInList(list, 'nope', 1)).toBe(list);
+  });
+
+  it('withOrder numbers the chosen presets in that folder and leaves the others alone', () => {
+    const all = [preset({ id: 'a', folderId: 'f1' }), preset({ id: 'b', folderId: 'f1' }), preset({ id: 'c', folderId: 'f2', position: 7 })];
+    const out = withOrder(all, 'f1', ['b', 'c', 'a']); // c comes in from f2
+    expect(out.map(p => [p.id, p.folderId, p.position])).toEqual([
+      ['a', 'f1', 2],
+      ['b', 'f1', 0],
+      ['c', 'f1', 1],
+    ]);
+    expect(all[2].folderId).toBe('f2'); // the original list is untouched
+  });
+
+  it('arrangePresets follows the chosen order, and falls back to A to Z for presets nobody moved', () => {
+    const folders = [folder('f1', 'Lower')];
+    const arranged = (list: Preset[]) => arrangePresets(folders, list)[0].presets.map(p => p.id);
+    const list = [
+      preset({ id: 'a', name: 'Alpha', folderId: 'f1' }),
+      preset({ id: 'b', name: 'Beta', folderId: 'f1' }),
+      preset({ id: 'c', name: 'Charlie', folderId: 'f1' }),
+    ];
+    expect(arranged(list)).toEqual(['a', 'b', 'c']); // all 0: A to Z
+    expect(arranged(withOrder(list, 'f1', ['c', 'a', 'b']))).toEqual(['c', 'a', 'b']);
+    // a preset saved later goes to the end, even though its name sorts first
+    expect(arranged([...withOrder(list, 'f1', ['c', 'a', 'b']), preset({ id: 'z', name: 'Aardvark', folderId: 'f1', position: 3 })])).toEqual(['c', 'a', 'b', 'z']);
+    // the "no folder" list is ordered the same way
+    const loose = withOrder([preset({ id: 'x', name: 'X' }), preset({ id: 'y', name: 'Y' })], null, ['y', 'x']);
+    expect(arrangePresets([], loose)[0].presets.map(p => p.id)).toEqual(['y', 'x']);
+  });
+
+  it('folderOrder lists one folder in the order the panel shows it', () => {
+    const list = [
+      preset({ id: 'a', name: 'A', folderId: 'f1', position: 1 }),
+      preset({ id: 'b', name: 'B', folderId: 'f1', position: 0 }),
+      preset({ id: 'c', name: 'C', folderId: null }),
+    ];
+    expect(folderOrder(list, 'f1')).toEqual(['b', 'a']);
+    expect(folderOrder(list, null)).toEqual(['c']);
+    expect(folderOrder(list, 'nothing')).toEqual([]);
   });
 });
 

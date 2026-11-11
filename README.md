@@ -36,7 +36,8 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Notification choices screen | `components/NotificationsCard.tsx`, `app/api/me/notifications/route.ts`, `app/api/me/test-email/route.ts` |
 | Groups, Switch groups | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts` |
 | Schedule month view | `lib/calendar.ts` (month grid and labels), `app/dashboard/schedule/ScheduleClient.tsx` |
-| Workout presets and folders | `lib/preset-model.ts` (the rules, shared with the browser), `lib/presets.ts` (encrypted storage), `app/api/presets/*`, `app/api/preset-folders/*`, `components/PresetsPanel.tsx`, `components/PresetModals.tsx`, `components/usePresets.ts` |
+| Workout presets and folders (and their order) | `lib/preset-model.ts` (the rules, shared with the browser), `lib/presets.ts` (encrypted storage), `app/api/presets/*`, `app/api/preset-folders/*`, `components/PresetsPanel.tsx`, `components/PresetModals.tsx`, `components/usePresets.ts` |
+| TV next-block animation | `components/tv/ExerciseStage.tsx` (the three layers), `lib/tv-stage.ts` (where they sit), `components/tv/TimerView.tsx`, `app/globals.css` |
 | "Check this device" for push | `lib/push-diagnosis.ts` (the rules), `app/api/push/devices/route.ts`, `components/PushCard.tsx` |
 
 **Sync model.** The server stores each TV's timer as an anchor (which block, and when it began on the *server* clock).
@@ -167,9 +168,11 @@ seconds:
 - **Layout, text size, background** and **colors** (accent, work, rest, get ready).
 - **What shows on the timer**: team, title, set/round counters, progress bar, up next, notes, block count, clock.
 - **Last seconds**: when the timer turns red and whether it pulses.
-- **Next block preview**: a set time before a block ends (15 seconds by default, 5 to 60), this block's exercises glide
-  up and shrink, a divider line draws in under them, and the next block's exercises and reps rise into view underneath.
-  When the block changes they grow up into the main spot. Per TV, and it can be switched off.
+- **Next block preview**: a set time before a block ends (15 seconds by default, 5 to 60), this block's exercises glide up and
+  get a little smaller, a thin line draws in under them, and the next block (a small "NEXT · Row · 0:30" label, then its exercises
+  and reps) rises into view underneath. When the block changes, that same next block glides into the main spot and grows to full
+  size while the old one fades away: nothing is rebuilt or cut. Everything moves with transforms only (`components/tv/ExerciseStage.tsx`,
+  the positions are worked out in `lib/tv-stage.ts`), so it stays smooth on a slow TV. Per TV, and it can be switched off.
 - **When a workout finishes**: "Workout complete" stays on screen for a set time (15 seconds by default, 5 to 120), with
   a small countdown, then the TV goes back to its idle screen.
 - **Sound**: on/off, the 10-second beep, the last-5-seconds ticks, the end tone, volume (with a **Test sound** button).
@@ -205,7 +208,7 @@ The **Schedule** page has a **Week | Month** switch at the top. Week is the seve
 glance (team names on a wide screen, dots on a phone). Either way, press a day to see and edit its workouts below. The arrows and
 **Today** move by a week or a month, and the view you picked is remembered in that browser.
 
-On the left is the **Workout presets** panel (on a phone it folds away until you tap it).
+On the left is the **Presets** panel (on a phone it folds away until you tap it).
 
 - **Make a preset:** press **Preset** on any workout. It keeps the workout's blocks, exercises, notes, start time, team and
   group *names*, but not the date or which coach is in each group (those change from day to day). Pick a folder, or make a
@@ -213,6 +216,13 @@ On the left is the **Workout presets** panel (on a phone it folds away until you
 - **Folders:** make, rename and delete folders (**Folder** button, or the pencil and bin beside a folder). Deleting a folder keeps
   its presets: they just have no folder. Drag a preset onto a folder to move it (computers), or use **Edit** (rename and move).
   With more than six presets a search box appears.
+- **Put them in your order:** drag a preset to the spot you want, in the main list or inside a folder (a line shows where it will
+  land: top half of a preset drops it above, bottom half below; drop on a folder to put it at the end). On a phone, or without a
+  mouse, use the small up and down arrows on each preset. The order is shared by every coach. New presets go to the end of their
+  folder. Until someone reorders, presets stay A to Z. Keeping an order needs one database line, run it once on each database:
+  `alter table ath_presets add column if not exists sort_order integer not null default 0;` (it is the "Round 6b" line in
+  `supabase/schema.sql`). Without it, moving presets between folders still works; only the custom order cannot be saved, and the
+  panel says so.
 - **Apply to days:** press **Apply** on a preset, tick any days on the calendar (or **Mon to Fri this month**), optionally change
   the team or start time, and **Add to N days**. Each day gets its own copy of the workout, with the groups but nobody in charge
   yet. A day that already has the same team's workout with the same title is skipped and reported, so a double tap can't

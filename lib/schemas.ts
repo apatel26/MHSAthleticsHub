@@ -82,6 +82,15 @@ export const presetUpdateSchema = z
   .strict()
   .refine(v => v.name !== undefined || v.folderId !== undefined, 'Nothing to change');
 
+/** The full order of one folder's presets (folderId null = presets in no folder), as the coach dragged it. */
+export const presetReorderSchema = z
+  .object({
+    folderId: idSchema.nullable(),
+    ids: z.array(idSchema).min(1).max(500),
+  })
+  .strict()
+  .refine(v => new Set(v.ids).size === v.ids.length, 'Each preset can only be listed once');
+
 export const presetApplySchema = z
   .object({
     dates: z.array(ymdSchema).min(1, 'Choose at least one day').max(31, 'Choose up to 31 days at a time'),

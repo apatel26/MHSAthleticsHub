@@ -4,6 +4,7 @@ import { Pause } from 'lucide-react';
 import { formatCountdown, formatElapsed, formatTotal, resolve, type ExerciseItem, type Step, type TimerState } from '@/lib/timer/engine';
 import { APP_TZ } from '@/lib/time';
 import { DEFAULT_TV_SETTINGS, TEXT_SCALE, type TvSettings } from '@/lib/tv-settings';
+import { ExerciseStage, type StageBlock } from '@/components/tv/ExerciseStage';
 
 const KIND_LABEL: Record<Step['kind'], string> = { prep: 'Get ready', work: 'Work', rest: 'Rest', other: 'Up next' };
 
@@ -94,18 +95,47 @@ export function TimerView({
 
   // This block's exercises, and (shortly before it ends) the next block's.
   const columns = columnsFor(step, settings);
-  const exFactor = factorFor(columns);
   const currentHas = columns.length > 0 || (sh.notes && !!step?.notes);
   const previewOn = settings.nextPreview.enabled && settings.layout !== 'timer';
-  const nextColumns = previewOn && next ? columnsFor(next, settings) : [];
-  const nextFactor = factorFor(nextColumns);
+  const nextHas = previewOn && !!next && columnsFor(next, settings).length > 0;
   const previewOpen = previewOn && !!next && timed && remaining <= settings.nextPreview.seconds * 1000;
 
-  const showExercises = settings.layout !== 'timer' && (currentHas || nextColumns.length > 0);
+  // The block that just ended, this one and the next one stay on screen as layers, so the hand-over glides instead of cutting.
+  const stageBlocks: StageBlock[] = [pos.index - 1, pos.index, pos.index + 1].flatMap(i => {
+    const st = state.steps[i];
+    if (!st) return [];
+    const cols = columnsFor(st, settings);
+    const notes = sh.notes && st.notes ? st.notes : '';
+    return [
+      {
+        index: i,
+        color: `var(--phase-${st.kind})`,
+        factor: factorFor(cols),
+        eyebrow: (
+          <>
+            <span className="!text-accent">Next</span> · {st.label || KIND_LABEL[st.kind]}
+            {!st.manual ? ` · ${formatTotal(st.seconds)}` : ''}
+          </>
+        ),
+        empty: cols.length === 0 && !notes,
+        children: (
+          <>
+            <div className={`grid gap-[3vmin] ${cols.length > 1 ? 'grid-cols-2' : ''}`}>
+              {cols.map((c, n) => (
+                <Column key={n} title={c.title} items={c.items} />
+              ))}
+            </div>
+            {notes ? <div className="tv-notes mt-[2vmin] break-words">{notes}</div> : null}
+          </>
+        ),
+      },
+    ];
+  });
+
+  const showExercises = settings.layout !== 'timer' && (currentHas || nextHas);
   const style = {
     '--tv-scale': TEXT_SCALE[settings.textScale],
     '--time-factor': settings.layout === 'exercise' ? 0.55 : 1,
-    '--ex-factor': exFactor,
     ...(settings.colors.work ? { '--phase-work': settings.colors.work } : {}),
     ...(settings.colors.rest ? { '--phase-rest': settings.colors.rest } : {}),
     ...(settings.colors.prep ? { '--phase-prep': settings.colors.prep } : {}),
@@ -150,28 +180,6 @@ export function TimerView({
     );
   }
 
-  const preview =
-    previewOn && next ? (
-      <div className="tv-preview" data-testid="tv-preview" data-open={previewOpen} aria-hidden={!previewOpen}>
-        <div>
-          {currentHas ? <div className="tv-divider mt-[2.6vmin]" /> : null}
-          <div className="tv-preview-body pt-[2.2vmin]" style={{ '--ex-factor': nextFactor, '--ex-shrink': 0.62 } as CSSProperties}>
-            <div className="tv-meta mb-[1.2vmin] font-extrabold uppercase tracking-widest !text-ink">
-              <span className="!text-accent">Next</span> · {next.label || KIND_LABEL[next.kind]}
-              {!next.manual ? ` · ${formatTotal(next.seconds)}` : ''}
-            </div>
-            {nextColumns.length > 0 ? (
-              <div className={`grid gap-[3vmin] ${nextColumns.length > 1 ? 'grid-cols-2' : ''}`}>
-                {nextColumns.map((c, i) => (
-                  <Column key={i} title={c.title} items={c.items} />
-                ))}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-    ) : null;
-
   return (
     <div className={cls} data-phase={step.kind} data-bg={bg} style={style}>
       {header}
@@ -195,21 +203,7 @@ export function TimerView({
           ) : null}
         </section>
 
-        {showExercises ? (
-          <section className="tv-promote min-w-0 border-l-[0.8vmin] pl-[3vmin]" style={{ borderColor: 'var(--phase)' }} key={`ex-${pos.index}`}>
-            {currentHas ? (
-              <div className="tv-ex-main" style={{ '--ex-shrink': previewOpen ? 0.72 : 1 } as CSSProperties}>
-                <div className={`grid gap-[3vmin] ${columns.length > 1 ? 'grid-cols-2' : ''}`}>
-                  {columns.map((c, i) => (
-                    <Column key={i} title={c.title} items={c.items} />
-                  ))}
-                </div>
-                {sh.notes && step.notes ? <div className="tv-notes mt-[2vmin] break-words">{step.notes}</div> : null}
-              </div>
-            ) : null}
-            {preview}
-          </section>
-        ) : null}
+        {showExercises ? <ExerciseStage current={pos.index} open={previewOpen} blocks={stageBlocks} /> : null}
       </main>
 
       <footer className="flex flex-wrap items-end justify-between gap-3 px-[3vmin] pb-[2.5vmin]">
