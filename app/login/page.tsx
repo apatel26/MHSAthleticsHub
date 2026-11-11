@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
+import { redirect } from 'next/navigation';
 import { CalendarDays, Smartphone, Timer } from 'lucide-react';
 import { LoginForm } from '@/components/LoginForm';
+import { getSessionUser } from '@/lib/auth';
 
 export const metadata: Metadata = { title: 'Sign in' };
 
@@ -11,7 +13,13 @@ const POINTS = [
   { icon: CalendarDays, title: 'Plan every team, every day', body: 'Build workouts once and the schedule, the TV and the morning email all follow.' },
 ];
 
-export default function LoginPage() {
+export default async function LoginPage() {
+  // Already signed in with a session the database still accepts? Go straight to the app. A cookie that is correctly signed but no
+  // longer valid (account turned off, password reset, signed out everywhere) must NOT redirect: the dashboard sends it here, so
+  // redirecting back is what made Safari give up with "too many redirects". If this check itself fails, just show the form.
+  const user = await getSessionUser().catch(() => null);
+  if (user) redirect(user.mustChangePassword ? '/change-password' : '/dashboard');
+
   return (
     <main className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
       <section className="relative hidden flex-col items-center justify-center gap-14 overflow-hidden border-r border-line bg-bg-2 p-12 lg:flex">

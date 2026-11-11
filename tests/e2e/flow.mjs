@@ -251,8 +251,16 @@ async function main() {
   check('the OLD session stops working after a password change', r.status === 401, show(r));
   r = await admin.get('/api/me');
   check('this device stays signed in with a fresh session', r.status === 200 && r.json?.user?.username === ADMIN.username, show(r));
+  // The same OLD cookie held by another browser is still correctly signed, but the database no longer accepts it. The dashboard
+  // sends it to /login, so /login must show the form. If it redirected back, Safari would stop with "too many redirects".
+  r = await staleJar.get('/dashboard');
+  check('the OLD session is sent from the dashboard to /login', r.status >= 300 && r.status < 400 && /\/login$/.test(r.headers.get('location') ?? ''), `HTTP ${r.status} -> ${r.headers.get('location')}`);
+  r = await staleJar.get('/login');
+  check('and /login then shows the sign-in form, not a redirect back (no redirect loop)', r.status === 200 && /Welcome back/.test(r.text), `HTTP ${r.status} -> ${r.headers.get('location')}`);
   r = await admin.get('/change-password');
   check('/change-password no longer applies once a real password is set', r.status >= 300 && r.status < 400, `HTTP ${r.status}`);
+  r = await admin.get('/login');
+  check('a really signed-in person opening /login is sent straight to the dashboard', r.status >= 300 && r.status < 400 && /\/dashboard$/.test(r.headers.get('location') ?? ''), `HTTP ${r.status} -> ${r.headers.get('location')}`);
   r = await admin.get('/dashboard');
   check('dashboard renders for a signed-in person', r.status === 200 && /MHS Athletics Hub/.test(r.text), `HTTP ${r.status}`);
   for (const p of ['/dashboard/schedule', '/dashboard/control', '/dashboard/tvs', '/dashboard/messages', '/dashboard/users', '/dashboard/settings']) {

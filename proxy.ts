@@ -28,9 +28,10 @@ export function proxy(req: NextRequest) {
   if (isPrivate(pathname) && !signedIn) {
     return NextResponse.redirect(new URL('/login', req.url));
   }
-  if (pathname === '/login' && signedIn) {
-    return NextResponse.redirect(new URL('/dashboard', req.url));
-  }
+  // Deliberately NO "already signed in -> send /login to /dashboard" rule here. This check only proves the cookie's signature is
+  // genuine, not that the account still works (it may have been turned off, reset, or signed out everywhere). The dashboard page
+  // re-checks the database and sends such a cookie to /login, so a rule here made the two bounce forever ("too many redirects").
+  // The login page itself does the full check (app/login/page.tsx).
 
   const nonce = btoa(crypto.randomUUID());
   const dev = process.env.NODE_ENV !== 'production';
