@@ -5,6 +5,7 @@
 // which is how the server finds them (see lib/push.ts). Nothing about devices is stored in our database.
 
 import { playTone, unlockAudio } from '@/components/audio';
+import { detectBrowser, detectPlatform, type DeviceFacts } from '@/lib/push-diagnosis';
 
 const SDK_URL = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
 const WORKER_PATH = 'OneSignalSDKWorker.js';
@@ -28,7 +29,11 @@ interface OneSignalSdk {
 
 type OneSignalWindow = Window & { OneSignalDeferred?: Array<(os: OneSignalSdk) => void | Promise<void>> };
 
-export type PushPhase = 'checking' | 'unconfigured' | 'unsupported' | 'ios-install' | 'blocked' | 'off' | 'on' | 'error';
+/** 'stuck' = the browser allowed notifications but this device never finished signing up, so nothing can reach it. */
+export type PushPhase = 'checking' | 'unconfigured' | 'unsupported' | 'ios-install' | 'blocked' | 'off' | 'on' | 'stuck' | 'error';
+
+export const STUCK_HELP =
+  'This device allowed notifications but did not finish signing up with the notification service, so nothing can reach it yet. Press "Fix this device". If it keeps happening, press "Check this device" for the next steps.';
 
 export const BLOCKED_HELP =
   "Notifications are blocked for this site in your browser. Allow them in the browser's site settings (tap the lock icon next to the address), then reload this page.";
@@ -135,9 +140,21 @@ export async function readPushPhase(appId: string | null): Promise<PushPhase> {
   if (Notification.permission !== 'granted') return 'off';
   try {
     const os = await loadSdk(appId);
-    return os.User.PushSubscription.optedIn ? 'on' : 'off';
+    if (!os.User.PushSubscription.optedIn) return 'off';
+    // "On" has to mean a notification can actually arrive, so the device must hold an id from the notification service.
+    // (Android can allow notifications yet never finish registering; showing "On" then is what made it look fine but stay silent.)
+    return (await waitForSubscriptionId(os, 4000)) ? 'on' : 'stuck';
   } catch {
     return 'error';
+  }
+}
+
+/** Waits for this device's id from the notification service. It is there at once for a registered device. */
+async function waitForSubscriptionId(os: OneSignalSdk, ms: number): Promise<boolean> {
+  for (let waited = 0; ; waited += 250) {
+    if (os.User.PushSubscription.optedIn && os.User.PushSubscription.id) return true;
+    if (waited >= ms) return false;
+    await new Promise(r => setTimeout(r, 250));
   }
 }
 
@@ -153,13 +170,57 @@ export async function enablePush(appId: string, userId: string): Promise<{ ok: t
     const os = await attachUser(appId, userId);
     await os.User.PushSubscription.optIn();
     // The device takes a moment to register; wait so the "on" state and the test button are truthful.
-    for (let i = 0; i < 32 && !(os.User.PushSubscription.optedIn && os.User.PushSubscription.id); i++) {
-      await new Promise(r => setTimeout(r, 250));
-    }
+    // If it never gets an id it is NOT on, however politely the browser said yes (this is the Android "says on, gets nothing" case).
+    if (!(await waitForSubscriptionId(os, 10_000))) return { ok: false, message: STUCK_HELP };
     return { ok: true };
   } catch (e) {
     return { ok: false, message: `Could not turn notifications on: ${e instanceof Error ? e.message : 'unknown error'}. Reload the page and try again.` };
   }
+}
+
+/**
+ * "Fix this device": switches the device off and on again so it registers from scratch. Fixes a device that allowed
+ * notifications but never finished signing up. Asks for permission first if it was never given.
+ */
+export async function repairPush(appId: string, userId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (pushSupport() !== 'ok') return { ok: false, message: 'This browser cannot receive push notifications.' };
+  if (Notification.permission === 'granted') {
+    try {
+      const os = await attachUser(appId, userId);
+      await os.User.PushSubscription.optOut();
+      await new Promise(r => setTimeout(r, 600));
+    } catch {
+      /* turning it back on below reports any real problem */
+    }
+  }
+  return enablePush(appId, userId);
+}
+
+/** Everything this browser can tell about itself, for the "Check this device" panel. */
+export async function readDeviceFacts(appId: string): Promise<DeviceFacts> {
+  const ua = navigator.userAgent;
+  const support = pushSupport();
+  const permission: DeviceFacts['permission'] = support === 'ok' ? Notification.permission : 'unsupported';
+  let optedIn = false;
+  let subscriptionId: string | null = null;
+  if (support === 'ok' && permission === 'granted') {
+    try {
+      const os = await withTimeout(loadSdk(appId), 8000, 'slow');
+      optedIn = os.User.PushSubscription.optedIn === true;
+      subscriptionId = os.User.PushSubscription.id ?? null;
+    } catch {
+      /* the checks below show it as not signed up */
+    }
+  }
+  let worker = false;
+  try {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    worker = registrations.some(r => r.active && /OneSignalSDKWorker/i.test(r.active.scriptURL));
+  } catch {
+    /* no service worker support */
+  }
+  const installed = window.matchMedia?.('(display-mode: standalone)').matches === true || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return { permission, optedIn, subscriptionId, worker, installed, platform: detectPlatform(ua, navigator.maxTouchPoints), browser: detectBrowser(ua) };
 }
 
 /** Stop notifications on this device (the browser permission stays granted so turning back on is one press). */

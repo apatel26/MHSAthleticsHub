@@ -177,3 +177,38 @@ alter table ath_digest_log enable row level security;
 
 revoke all on ath_users, ath_login_attempts, ath_audit_log, ath_team_sessions, ath_tvs, ath_messages, ath_digest_log from anon, authenticated;
 revoke all on function ath_touch_updated_at() from anon, authenticated, public;
+
+-- Round 6: workout presets (templates made from existing workouts) and the folders they live in.
+-- Everything a person typed is encrypted, like the rest. Deleting a folder keeps its presets (they become "No folder").
+create table if not exists ath_preset_folders (
+  id uuid primary key default gen_random_uuid(),
+  name_enc text not null,
+  created_by uuid references ath_users (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists ath_presets (
+  id uuid primary key default gen_random_uuid(),
+  folder_id uuid references ath_preset_folders (id) on delete set null,
+  name_enc text not null,
+  start_time time,
+  team_enc text not null,
+  title_enc text not null,
+  notes_enc text,
+  plan_enc text not null,
+  groups_enc text,
+  created_by uuid references ath_users (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists ath_presets_folder_idx on ath_presets (folder_id);
+
+drop trigger if exists ath_preset_folders_touch on ath_preset_folders;
+create trigger ath_preset_folders_touch before update on ath_preset_folders for each row execute function ath_touch_updated_at();
+drop trigger if exists ath_presets_touch on ath_presets;
+create trigger ath_presets_touch before update on ath_presets for each row execute function ath_touch_updated_at();
+
+alter table ath_preset_folders enable row level security;
+alter table ath_presets enable row level security;
+revoke all on ath_preset_folders, ath_presets from anon, authenticated;

@@ -35,6 +35,9 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Push transport (OneSignal) | `lib/push.ts`, `app/api/push/test/route.ts`, `components/push.ts`, `components/PushCard.tsx`, `public/OneSignalSDKWorker.js` |
 | Notification choices screen | `components/NotificationsCard.tsx`, `app/api/me/notifications/route.ts`, `app/api/me/test-email/route.ts` |
 | Groups, Switch groups | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts` |
+| Schedule month view | `lib/calendar.ts` (month grid and labels), `app/dashboard/schedule/ScheduleClient.tsx` |
+| Workout presets and folders | `lib/preset-model.ts` (the rules, shared with the browser), `lib/presets.ts` (encrypted storage), `app/api/presets/*`, `app/api/preset-folders/*`, `components/PresetsPanel.tsx`, `components/PresetModals.tsx`, `components/usePresets.ts` |
+| "Check this device" for push | `lib/push-diagnosis.ts` (the rules), `app/api/push/devices/route.ts`, `components/PushCard.tsx` |
 
 **Sync model.** The server stores each TV's timer as an anchor (which block, and when it began on the *server* clock).
 Every screen works out the exact position from that, so phones and the TV never drift. Screens poll every second while a
@@ -196,6 +199,29 @@ kept when you copy a day or duplicate a workout, and are stored encrypted. The T
   make the alert hard to miss, the TV sounds the alarm in the room, and when the app is open on a coach's phone it plays the
   same loud alarm and vibrates (Android). How loud notifications are on the phone itself is a phone setting.
 
+## Schedule: Week and Month view, and workout presets
+
+The **Schedule** page has a **Week | Month** switch at the top. Week is the seven-day strip; Month shows the whole month at a
+glance (team names on a wide screen, dots on a phone). Either way, press a day to see and edit its workouts below. The arrows and
+**Today** move by a week or a month, and the view you picked is remembered in that browser.
+
+On the left is the **Workout presets** panel (on a phone it folds away until you tap it).
+
+- **Make a preset:** press **Preset** on any workout. It keeps the workout's blocks, exercises, notes, start time, team and
+  group *names*, but not the date or which coach is in each group (those change from day to day). Pick a folder, or make a
+  new one right there. The server reads the saved workout itself, so a preset can never contain anything the workout didn't.
+- **Folders:** make, rename and delete folders (**Folder** button, or the pencil and bin beside a folder). Deleting a folder keeps
+  its presets: they just have no folder. Drag a preset onto a folder to move it (computers), or use **Edit** (rename and move).
+  With more than six presets a search box appears.
+- **Apply to days:** press **Apply** on a preset, tick any days on the calendar (or **Mon to Fri this month**), optionally change
+  the team or start time, and **Add to N days**. Each day gets its own copy of the workout, with the groups but nobody in charge
+  yet. A day that already has the same team's workout with the same title is skipped and reported, so a double tap can't
+  double-book a day. Up to 31 days at a time. Coaches are told about new workouts for today or tomorrow the same way as when a
+  day is copied (one message per day).
+- **Changing what is inside a preset:** apply it to a day, edit that workout, save it as a new preset and delete the old one.
+- **Stored** encrypted in `ath_presets` and `ath_preset_folders` (names, team, title, notes, blocks and groups). Run
+  `supabase/schema.sql` on each database first: until you do, the panel says so plainly and the rest of Schedule keeps working.
+
 ## Notifications
 
 In **Settings** every person has a list of everything they can be told about, each with a **Push** and an **Email** switch:
@@ -223,6 +249,14 @@ Optional. Without the two OneSignal variables everything below is off and nothin
 - **Turning it on:** each person opens **Settings → Notifications** on each device and presses **Turn on notifications**. They can
   send themselves a test, or turn it off for that device. iPhones and iPads must first add the app to the Home Screen
   (Share → Add to Home Screen) and open it from there (iOS or iPadOS 16.4 or newer).
+- **"It says On but nothing arrives"** (seen on a Samsung phone): "On" only shows when this device really has an id from OneSignal
+  (a browser can allow notifications and still never finish signing up). If it didn't, the card says **Not working yet** and
+  offers **Fix this device**. **Check this device** compares the phone with what OneSignal has for that person (never showing
+  push addresses) and says which step failed. If every check passes, the phone itself is holding the message back, and the card
+  lists what to change: the browser's notification category set to "Silent", Do Not Disturb, and on Samsung phones **Battery,
+  Background usage limits** (turn off "Put unused apps to sleep" and take Chrome or Samsung Internet out of Sleeping and Deep
+  sleeping apps, then set the browser to Unrestricted). Chrome is more reliable than Samsung Internet for notifications.
+  School networks that block Google's push service (TCP ports 5228 to 5230) also stop Android phones; try mobile data.
 - **How phones are found:** after sign-in the browser tells OneSignal "this device belongs to user X" (our user id, nothing
   else), and the server sends to users, so no device information is stored in our database. Signing out unlinks the device.
   Deactivated people are no longer sent anything.

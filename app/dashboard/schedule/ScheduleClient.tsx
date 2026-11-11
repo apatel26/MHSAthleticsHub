@@ -1,14 +1,18 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import { CalendarPlus, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookmarkPlus, CalendarPlus, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, Field, Modal, PageHeader, Spinner } from '@/components/ui';
 import { PlanEditor, cleanPlan, newBlock, normalizePlan, planProblem } from '@/components/PlanEditor';
 import { GroupsEditor } from '@/components/GroupsEditor';
 import { SessionCard } from '@/components/SessionCard';
+import { PresetsPanel } from '@/components/PresetsPanel';
+import { SavePresetModal } from '@/components/PresetModals';
+import { usePresets } from '@/components/usePresets';
 import type { TvOption } from '@/components/StartOnTv';
 import { addDaysYmd, formatYmdLong, isYmd, startOfWeekYmd } from '@/lib/time';
+import { addMonthsYmd, monthGrid, monthLabel, weekLabel, type MonthGrid } from '@/lib/calendar';
 import { summarize, type SessionGroup } from '@/lib/session-summary';
 import type { PlanNode } from '@/lib/timer/engine';
 import type { TeamSession } from '@/lib/team-sessions';
@@ -42,6 +46,99 @@ function dayParts(ymd: string): { dow: string; day: number } {
   return { dow: dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }), day: d };
 }
 
+type View = 'week' | 'month';
+const VIEW_KEY = 'ath_schedule_view';
+
+// The view a person picked is remembered in this browser. Storage can be blocked (private window), so the choice is also
+// kept in memory: the switch always works, it just may not survive closing the tab.
+let rememberedView: View | null = null;
+const viewListeners = new Set<() => void>();
+function currentView(): View {
+  if (rememberedView) return rememberedView;
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === 'month' ? 'month' : 'week';
+  } catch {
+    return 'week';
+  }
+}
+function rememberView(next: View): void {
+  rememberedView = next;
+  try {
+    window.localStorage.setItem(VIEW_KEY, next);
+  } catch {
+    /* not saved for next time, still works now */
+  }
+  viewListeners.forEach(notify => notify());
+}
+function watchView(notify: () => void): () => void {
+  viewListeners.add(notify);
+  return () => void viewListeners.delete(notify);
+}
+
+/** The days of workouts a view needs: the week, or the whole month grid (it includes the neighbouring days that share its first and last week). */
+function rangeFor(view: View, ymd: string): { from: string; to: string } {
+  if (view === 'week') {
+    const start = startOfWeekYmd(ymd);
+    return { from: start, to: addDaysYmd(start, 6) };
+  }
+  const weeks = monthGrid(ymd).weeks;
+  return { from: weeks[0][0], to: weeks[weeks.length - 1][6] };
+}
+
+/**
+ * The month at a glance. Each day shows its workouts (team names on a wide screen, dots on a phone); pressing a day picks it,
+ * and that day's workouts open below, exactly as in the week view.
+ */
+function MonthView({ grid, date, today, byDate, onPick }: { grid: MonthGrid; date: string; today: string; byDate: Map<string, TeamSession[]>; onPick: (ymd: string) => void }) {
+  return (
+    <div data-testid="month-grid">
+      <div className="mb-1.5 grid grid-cols-7 gap-1.5 text-center" aria-hidden>
+        {grid.weeks[0].map(d => (
+          <span key={d} className="text-[0.7rem] font-semibold uppercase tracking-wide text-ink-3">
+            {dayParts(d).dow}
+          </span>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-1.5">
+        {grid.weeks.flat().map(d => {
+          const list = byDate.get(d) ?? [];
+          const n = list.length;
+          const active = d === date;
+          const inMonth = d.startsWith(grid.month);
+          return (
+            <button
+              key={d}
+              type="button"
+              onClick={() => onPick(d)}
+              aria-pressed={active}
+              aria-label={`${formatYmdLong(d)}, ${n} workout${n === 1 ? '' : 's'}`}
+              data-testid={`day-${d}`}
+              className={`flex min-h-[3.25rem] min-w-0 flex-col items-center rounded-xl border px-1 py-1.5 transition sm:min-h-[5.75rem] sm:items-stretch sm:px-1.5 ${
+                active ? 'border-accent bg-accent-sub text-accent' : 'border-line bg-bg hover:bg-bg-3'
+              } ${inMonth ? '' : 'opacity-50'}`}
+            >
+              <span className={`text-sm font-extrabold sm:text-base ${d === today && !active ? 'text-accent' : ''}`}>{dayParts(d).day}</span>
+              <span className="mt-0.5 flex h-2 items-center gap-0.5 sm:hidden" aria-hidden>
+                {Array.from({ length: Math.min(n, 4) }).map((_, i) => (
+                  <i key={i} className="block h-1.5 w-1.5 rounded-full" style={{ background: 'var(--accent)' }} />
+                ))}
+              </span>
+              <span className="mt-1 hidden min-w-0 flex-col gap-0.5 sm:flex" aria-hidden>
+                {list.slice(0, 2).map(s => (
+                  <span key={s.id} className="truncate rounded bg-bg-3 px-1 text-left text-[0.65rem] font-semibold leading-4 text-ink-2" title={`${s.team}: ${s.title}`}>
+                    {s.team}
+                  </span>
+                ))}
+                {n > 2 ? <span className="px-1 text-left text-[0.65rem] font-semibold text-ink-3">+{n - 2} more</span> : null}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /** Everyone who has an account; only the active ones can be put in charge of a group. */
 export interface Person {
   id: string;
@@ -53,26 +150,30 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
   const coaches = people.filter(p => p.active).map(p => ({ id: p.id, name: p.name }));
   const coachNames = Object.fromEntries(people.map(p => [p.id, p.name]));
   const [date, setDate] = useState(today);
-  const [week, setWeek] = useState<TeamSession[]>(initialSessions);
+  const view = useSyncExternalStore(watchView, currentView, () => 'week' as View); // the server always draws the week
+  const [sessions, setSessions] = useState<TeamSession[]>(initialSessions);
   const [loading, setLoading] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [copyFrom, setCopyFrom] = useState('');
   const [copying, setCopying] = useState(false);
+  const presets = usePresets();
+  const [saveFrom, setSaveFrom] = useState<TeamSession | null>(null);
 
   const weekStart = startOfWeekYmd(date);
-  const loadedFor = useRef(startOfWeekYmd(today));
+  const { from, to } = rangeFor(view, date);
+  const loadedKey = useRef(`${rangeFor('week', today).from}|${rangeFor('week', today).to}`);
   const requestId = useRef(0);
 
-  const loadWeek = useCallback(async (start: string) => {
+  const load = useCallback(async (rangeFrom: string, rangeTo: string) => {
     const id = ++requestId.current;
     setLoading(true);
     try {
-      const r = await apiFetch<{ sessions: TeamSession[] }>(`/api/sessions?from=${start}&to=${addDaysYmd(start, 6)}`);
+      const r = await apiFetch<{ sessions: TeamSession[] }>(`/api/sessions?from=${rangeFrom}&to=${rangeTo}`);
       if (id !== requestId.current) return; // a newer request superseded this one
-      setWeek(r.sessions);
-      loadedFor.current = start;
+      setSessions(r.sessions);
+      loadedKey.current = `${rangeFrom}|${rangeTo}`;
     } catch (e) {
       if (id === requestId.current) toast.error(errorMessage(e));
     } finally {
@@ -80,14 +181,26 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
     }
   }, []);
 
+  // Whenever the days on screen change (another week or month, or the other view), fetch them.
   useEffect(() => {
-    if (weekStart !== loadedFor.current) void loadWeek(weekStart);
-  }, [weekStart, loadWeek]);
+    if (`${from}|${to}` !== loadedKey.current) void load(from, to);
+  }, [from, to, load]);
+
+  /** Fetches the days the screen shows for `day` again (after saving, deleting or copying). */
+  const reload = (day: string = date) => {
+    const r = rangeFor(view, day);
+    return load(r.from, r.to);
+  };
+
+  const step = (direction: -1 | 1) => setDate(view === 'week' ? addDaysYmd(date, 7 * direction) : addMonthsYmd(date, direction));
 
   const days = Array.from({ length: 7 }, (_, i) => addDaysYmd(weekStart, i));
-  const daySessions = week.filter(s => s.date === date);
-  const teams = Array.from(new Set(week.map(s => s.team))).sort();
-  const countFor = (d: string) => week.filter(s => s.date === d).length;
+  const grid = view === 'month' ? monthGrid(date) : null;
+  const byDate = new Map<string, TeamSession[]>();
+  for (const s of sessions) byDate.set(s.date, [...(byDate.get(s.date) ?? []), s]);
+  const daySessions = byDate.get(date) ?? [];
+  const teams = Array.from(new Set(sessions.map(s => s.team))).sort();
+  const countFor = (d: string) => byDate.get(d)?.length ?? 0;
 
   async function save() {
     if (!editor || saving) return;
@@ -118,7 +231,7 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
       const savedDate = editor.date;
       setEditor(null);
       setDate(savedDate);
-      await loadWeek(startOfWeekYmd(savedDate));
+      await reload(savedDate);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -131,7 +244,7 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
     try {
       await apiFetch(`/api/sessions/${s.id}`, { method: 'DELETE' });
       toast.success('Workout deleted');
-      await loadWeek(weekStart);
+      await reload();
     } catch (e) {
       toast.error(errorMessage(e));
     }
@@ -145,12 +258,18 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
       const r = await apiFetch<{ sessions: TeamSession[] }>('/api/sessions/copy', { body: { from: copyFrom, to: date } });
       toast.success(`Copied ${r.sessions.length} workout${r.sessions.length === 1 ? '' : 's'} to ${formatYmdLong(date)}`);
       setCopyOpen(false);
-      await loadWeek(weekStart);
+      await reload();
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
       setCopying(false);
     }
+  }
+
+  /** A preset was just put on some days: show the first of them, with the new workouts in it. */
+  async function presetApplied(firstDate: string) {
+    setDate(firstDate);
+    await reload(firstDate);
   }
 
   const set = (patch: Partial<EditorState>) => setEditor(e => (e ? { ...e, ...patch } : e));
@@ -178,19 +297,41 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
         }
       />
 
+      <div className="lg:grid lg:grid-cols-[19rem_minmax(0,1fr)] lg:items-start lg:gap-6">
+      <div className="mb-6 lg:mb-0">
+        <PresetsPanel data={presets} date={date} today={today} onApplied={presetApplied} />
+      </div>
+      <div className="min-w-0">
       <div className="card mb-6 p-3">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Calendar view" className="inline-flex rounded-xl border border-line bg-bg p-0.5">
+            {(['week', 'month'] as const).map(v => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={view === v}
+                data-testid={`view-${v}`}
+                onClick={() => rememberView(v)}
+                className={`rounded-[0.6rem] px-3 py-1 text-sm font-semibold transition ${view === v ? 'bg-accent-sub text-accent' : 'text-ink-2 hover:bg-bg-3'}`}
+              >
+                {v === 'week' ? 'Week' : 'Month'}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-2">
-            <button className="btn btn-ghost btn-sm" onClick={() => setDate(addDaysYmd(date, -7))} aria-label="Previous week">
+            <button className="btn btn-ghost btn-sm" onClick={() => step(-1)} aria-label={`Previous ${view}`}>
               <ChevronLeft size={16} />
             </button>
             <button className="btn btn-ghost btn-sm" onClick={() => setDate(today)}>
               Today
             </button>
-            <button className="btn btn-ghost btn-sm" onClick={() => setDate(addDaysYmd(date, 7))} aria-label="Next week">
+            <button className="btn btn-ghost btn-sm" onClick={() => step(1)} aria-label={`Next ${view}`}>
               <ChevronRight size={16} />
             </button>
           </div>
+          <span className="min-w-0 flex-1 text-sm font-bold sm:text-base" aria-live="polite" data-testid="range-label">
+            {view === 'month' ? monthLabel(date) : weekLabel(weekStart)}
+          </span>
           <input
             type="date"
             className="input !w-auto"
@@ -199,7 +340,10 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
             onChange={e => isYmd(e.target.value) && setDate(e.target.value)}
           />
         </div>
-        <div className="grid grid-cols-7 gap-1.5">
+        {grid ? (
+          <MonthView grid={grid} date={date} today={today} byDate={byDate} onPick={setDate} />
+        ) : (
+        <div className="grid grid-cols-7 gap-1.5" data-testid="week-grid">
           {days.map(d => {
             const { dow, day } = dayParts(d);
             const n = countFor(d);
@@ -225,6 +369,7 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
             );
           })}
         </div>
+        )}
       </div>
 
       <h2 className="mb-3 flex items-center gap-2 text-lg font-bold">
@@ -254,6 +399,9 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
                   <button className="btn btn-ghost btn-sm" onClick={() => setEditor(fromSession(s, false))} aria-label="Edit">
                     <Pencil size={14} /> Edit
                   </button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setSaveFrom(s)} aria-label="Save as preset" title="Save as a preset you can reuse on other days" data-testid="save-as-preset">
+                    <BookmarkPlus size={14} /> Preset
+                  </button>
                   <button className="btn btn-ghost btn-sm" onClick={() => setEditor(fromSession(s, true))} aria-label="Duplicate" title="Duplicate">
                     <Copy size={14} />
                   </button>
@@ -266,6 +414,10 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
           ))}
         </div>
       )}
+      </div>
+      </div>
+
+      {saveFrom ? <SavePresetModal key={saveFrom.id} session={saveFrom} folders={presets.folders} onClose={() => setSaveFrom(null)} onSaved={() => void presets.reload()} /> : null}
 
       <Modal open={editor !== null} title={editor?.id ? 'Edit workout' : 'New workout'} onClose={() => !saving && setEditor(null)} wide>
         {editor ? (

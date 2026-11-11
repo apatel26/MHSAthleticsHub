@@ -46,6 +46,18 @@ const pushServer = PUSH_PORT
             res.writeHead(code, { 'content-type': 'application/json' });
             res.end(JSON.stringify(obj));
           };
+          // "View user": the devices OneSignal has for a person (the push address is in there, and must never reach the browser).
+          if (req.method === 'GET' && /\/users\/by\/external_id\//.test(req.url ?? '')) {
+            if (pushMode === 'nodevice') return send(404, { errors: [{ title: 'No user with this external_id found' }] });
+            if (pushMode === 'error') return send(401, { errors: ['Invalid REST API key'] });
+            return send(200, {
+              identity: { external_id: 'someone' },
+              subscriptions: [
+                { id: 'sub-mock-1', type: 'ChromePush', token: 'https://fcm.example.invalid/SECRET-PUSH-ADDRESS', enabled: true, notification_types: 1, device_model: 'Linux armv81', device_os: 'Android 14', sdk: '160000' },
+                { id: 'sub-mock-mail', type: 'Email', token: 'someone@example.invalid', enabled: true },
+              ],
+            });
+          }
           if (pushMode === 'nodevice') send(200, { id: '', errors: { invalid_aliases: { external_id: ['x'] } } });
           else if (pushMode === 'error') send(401, { errors: ['Invalid REST API key'] });
           else send(200, { id: `mock-${pushHits.length}` });
@@ -485,6 +497,162 @@ async function main() {
   const copiedGroups = farCopies.find(s => s.team === groupsBody.team);
   check('copying a day keeps each workout\'s groups and coaches', r.status === 200 && JSON.stringify(copiedGroups?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Group A', [U1, U2]], ['Group B', [U2]]]), show(r));
 
+  section('5c. Workout presets and folders');
+  {
+    const NO_SUCH = '00000000-0000-4000-8000-000000000000';
+    r = await anon.get('/api/presets');
+    check('without a sign-in the presets are closed (401)', r.status === 401, show(r));
+    r = await anon.post('/api/presets', { fromSessionId: gsid0, name: 'x', folderId: null });
+    check('...and so is saving one (401)', r.status === 401, show(r));
+    r = await anon.post(`/api/presets/${NO_SUCH}/apply`, { dates: [TODAY] });
+    check('...and applying one (401)', r.status === 401, show(r));
+    r = await admin.get('/api/presets');
+    check('the list has folders and presets', r.status === 200 && Array.isArray(r.json?.folders) && Array.isArray(r.json?.presets), show(r));
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: 'x', folderId: null }, { origin: false });
+    check('a save without the site\'s own Origin is refused (CSRF)', r.status === 403, show(r));
+
+    // Folders
+    r = await admin.post('/api/preset-folders', { name: '   ' });
+    check('a folder needs a name', r.status === 400, show(r));
+    r = await admin.post('/api/preset-folders', { name: 'x'.repeat(41) });
+    check('a folder name has a length limit', r.status === 400, show(r));
+    r = await admin.post('/api/preset-folders', { name: 'ok', extra: 1 });
+    check('unknown folder fields are rejected', r.status === 400, show(r));
+    r = await admin.post('/api/preset-folders', { name: `  Folder   A ${stamp} ` });
+    const fA = r.json?.folder?.id;
+    check('create a folder (extra spaces tidied)', r.status === 200 && r.json?.folder?.name === `Folder A ${stamp}`, show(r));
+    r = await admin.post('/api/preset-folders', { name: `folder a ${stamp}` });
+    check('two folders cannot share a name, whatever the capital letters', r.status === 409 && r.json?.code === 'FOLDER_EXISTS', show(r));
+    r = await admin.post('/api/preset-folders', { name: `Folder B ${stamp}` });
+    const fB = r.json?.folder?.id;
+    check('create a second folder', r.status === 200 && !!fB, show(r));
+    const fRow = (await db.from('ath_preset_folders').select('*').eq('id', fA).single()).data;
+    check('folder names are ciphertext at rest', fRow?.name_enc?.startsWith('v1.') && !JSON.stringify(fRow).includes('Folder A'));
+    r = await admin.patch(`/api/preset-folders/${fB}`, { name: `Folder A ${stamp}` });
+    check('renaming onto another folder\'s name is refused', r.status === 409, show(r));
+    r = await admin.patch(`/api/preset-folders/${fB}`, { name: `Folder B2 ${stamp}` });
+    check('rename a folder', r.status === 200 && r.json?.folder?.name === `Folder B2 ${stamp}`, show(r));
+    r = await admin.patch('/api/preset-folders/not-an-id', { name: 'x' });
+    check('a malformed folder id is "not found" (404)', r.status === 404, show(r));
+    r = await admin.patch(`/api/preset-folders/${NO_SUCH}`, { name: 'x' });
+    check('a folder that does not exist is "not found" (404)', r.status === 404, show(r));
+
+    // Saving a workout as a preset
+    const source = (await admin.get(`/api/sessions/${gsid0}`)).json?.session;
+    r = await admin.post('/api/presets', { name: 'x', folderId: null });
+    check('a preset must say which workout it comes from', r.status === 400, show(r));
+    r = await admin.post('/api/presets', { fromSessionId: NO_SUCH, name: 'x', folderId: null });
+    check('a workout that does not exist cannot be saved (404)', r.status === 404, show(r));
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: '   ', folderId: null });
+    check('a preset needs a name', r.status === 400, show(r));
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: 'x', plan: [] });
+    check('a plan sent in the request is refused (the server reads the workout itself)', r.status === 400, show(r));
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: 'x', folderId: NO_SUCH });
+    check('a folder that does not exist is refused (404 FOLDER_NOT_FOUND)', r.status === 404 && r.json?.code === 'FOLDER_NOT_FOUND', show(r));
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: `  Circuit   ${stamp} `, folderId: fA });
+    const pid = r.json?.preset?.id;
+    const preset = r.json?.preset;
+    check('save a workout as a preset in a folder', r.status === 200 && preset?.name === `Circuit ${stamp}` && preset.folderId === fA && preset.team === source.team && preset.title === 'Circuit', show(r));
+    check('a preset has no date', !!preset && !('date' in preset));
+    check('it keeps the blocks and exercises exactly', JSON.stringify(preset?.plan) === JSON.stringify(source.plan));
+    check('it keeps the group names but leaves out the coaches (they change from day to day)', JSON.stringify(preset?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Group A', []], ['Group B', []]]), show(r));
+    const pRow = (await db.from('ath_presets').select('*').eq('id', pid).single()).data;
+    check(
+      'everything in a preset is ciphertext at rest',
+      ['name_enc', 'team_enc', 'title_enc', 'plan_enc', 'groups_enc'].every(c => pRow?.[c]?.startsWith('v1.')) && !JSON.stringify(pRow).includes('Back Squat') && !JSON.stringify(pRow).includes('Group A') && !JSON.stringify(pRow).includes(U1),
+    );
+
+    // Renaming and moving
+    r = await admin.patch(`/api/presets/${pid}`, {});
+    check('a change must change something', r.status === 400, show(r));
+    r = await admin.patch(`/api/presets/${pid}`, { name: '' });
+    check('a preset cannot be renamed to nothing', r.status === 400, show(r));
+    r = await admin.patch(`/api/presets/${pid}`, { extra: 1 });
+    check('unknown preset fields are rejected', r.status === 400, show(r));
+    r = await admin.patch(`/api/presets/${pid}`, { folderId: NO_SUCH });
+    check('moving into a folder that does not exist is refused (404)', r.status === 404 && r.json?.code === 'FOLDER_NOT_FOUND', show(r));
+    r = await admin.patch(`/api/presets/${NO_SUCH}`, { name: 'x' });
+    check('a preset that does not exist is "not found" (404)', r.status === 404, show(r));
+    r = await admin.patch('/api/presets/not-an-id', { name: 'x' });
+    check('a malformed preset id is "not found" (404)', r.status === 404, show(r));
+    r = await admin.patch(`/api/presets/${pid}`, { name: `Renamed ${stamp}`, folderId: fB });
+    check('rename and move in one go', r.status === 200 && r.json?.preset?.name === `Renamed ${stamp}` && r.json.preset.folderId === fB, show(r));
+    r = await admin.patch(`/api/presets/${pid}`, { folderId: null });
+    check('take a preset out of its folder', r.status === 200 && r.json?.preset?.folderId === null && r.json.preset.name === `Renamed ${stamp}`, show(r));
+    r = await admin.patch(`/api/presets/${pid}`, { folderId: fA });
+    check('and put it back (the name is untouched by a move)', r.status === 200 && r.json?.preset?.folderId === fA && r.json.preset.name === `Renamed ${stamp}`, show(r));
+    r = await admin.get('/api/presets');
+    check('the list shows the preset in its folder', r.json?.presets?.find(p => p.id === pid)?.folderId === fA && r.json.folders.some(f => f.id === fA), show(r));
+
+    // Applying it to days
+    const A1 = addDays(TODAY, 40);
+    const A2 = addDays(TODAY, 41);
+    const A3 = addDays(TODAY, 42);
+    const A4 = addDays(TODAY, 43);
+    const A5 = addDays(TODAY, 44);
+    const apply = (id, body) => admin.post(`/api/presets/${id}/apply`, body);
+    const keep = res => (res.json?.sessions ?? []).forEach(s => created.sessions.push(s.id));
+    r = await apply(pid, { dates: [] });
+    check('apply needs at least one day', r.status === 400, show(r));
+    r = await apply(pid, { dates: ['2026-02-30'] });
+    check('apply needs real dates', r.status === 400, show(r));
+    r = await apply(pid, { dates: Array.from({ length: 32 }, (_, i) => addDays(TODAY, 100 + i)) });
+    check('apply is limited to 31 days at a time', r.status === 400, show(r));
+    r = await apply(pid, { dates: [A1], extra: 1 });
+    check('unknown apply fields are rejected', r.status === 400, show(r));
+    r = await apply(pid, { dates: [A1], startTime: '25:00' });
+    check('apply needs a real start time', r.status === 400, show(r));
+    r = await apply(pid, { dates: [A1], team: '  ' });
+    check('apply cannot blank the team', r.status === 400, show(r));
+    r = await apply(NO_SUCH, { dates: [A1] });
+    check('applying a preset that does not exist is 404', r.status === 404, show(r));
+
+    r = await apply(pid, { dates: [A2, A1, A1] });
+    keep(r);
+    const made = r.json?.sessions ?? [];
+    check('apply to two days (given out of order, one twice) adds one workout per day, in date order', r.status === 200 && made.map(s => s.date).join() === [A1, A2].join() && r.json.skipped.length === 0, show(r));
+    check(
+      'each new workout is the preset: same team, title, time and blocks',
+      made.length === 2 && made.every(s => s.team === source.team && s.title === 'Circuit' && s.startTime === source.startTime && JSON.stringify(s.plan) === JSON.stringify(source.plan)),
+    );
+    check('...with the groups but nobody in charge yet', made.length === 2 && made.every(s => JSON.stringify(s.groups.map(g => [g.name, g.coachIds])) === JSON.stringify([['Group A', []], ['Group B', []]])));
+    r = await admin.get(`/api/sessions?date=${A1}`);
+    check('the new workout really is on the schedule for that day', (r.json?.sessions ?? []).some(s => s.id === made[0]?.id), show(r));
+
+    r = await apply(pid, { dates: [A1, A2] });
+    keep(r);
+    check('applying again adds nothing and says which days it skipped (no double-booking)', r.status === 200 && r.json?.sessions?.length === 0 && r.json.skipped.join() === [A1, A2].join(), show(r));
+    r = await apply(pid, { dates: [A1, A3] });
+    keep(r);
+    check('a mix adds the new day and skips the one it already has', r.status === 200 && r.json?.sessions?.map(s => s.date).join() === A3 && r.json.skipped.join() === A1, show(r));
+    r = await apply(pid, { dates: [A4], team: `Other Team ${stamp}`, startTime: '07:30' });
+    keep(r);
+    check('apply can use a different team and start time', r.status === 200 && r.json?.sessions?.[0]?.team === `Other Team ${stamp}` && r.json.sessions[0].startTime === '07:30' && r.json.sessions[0].title === 'Circuit', show(r));
+    r = await apply(pid, { dates: [A5], startTime: null });
+    keep(r);
+    check('apply can remove the start time', r.status === 200 && r.json?.sessions?.[0]?.startTime === null, show(r));
+    r = await apply(pid, { dates: [TODAY], team: `Today Team ${stamp}` });
+    keep(r);
+    check('a preset can be applied to today', r.status === 200 && r.json?.sessions?.length === 1 && r.json.sessions[0].date === TODAY, show(r));
+
+    // Deleting
+    r = await admin.del(`/api/presets/${pid}`);
+    check('delete a preset', r.status === 200, show(r));
+    r = await admin.get(`/api/sessions?date=${A1}`);
+    check('workouts already scheduled from it stay', (r.json?.sessions ?? []).some(s => s.id === made[0]?.id), show(r));
+    r = await admin.del(`/api/presets/${pid}`);
+    check('deleting it twice is "not found" (404)', r.status === 404, show(r));
+
+    r = await admin.post('/api/presets', { fromSessionId: gsid0, name: `Keep ${stamp}`, folderId: fB });
+    const keptId = r.json?.preset?.id;
+    r = await admin.del(`/api/preset-folders/${fB}`);
+    check('deleting a folder keeps its presets', r.status === 200 && r.json?.presetsKept === 1, show(r));
+    r = await admin.get('/api/presets');
+    check('...they just have no folder any more', r.json?.presets?.find(p => p.id === keptId)?.folderId === null && !r.json.folders.some(f => f.id === fB), show(r));
+    r = await admin.del(`/api/preset-folders/${fB}`);
+    check('deleting a folder twice is "not found" (404)', r.status === 404, show(r));
+  }
+
   section('6. Quotes and messages');
   r = await admin.post('/api/messages', { kind: 'quote', text: '', author: '' });
   check('empty message rejected', r.status === 400, show(r));
@@ -710,9 +878,13 @@ async function main() {
   section('9b. Push notifications (OneSignal)');
   r = await anon.post('/api/push/test');
   check('without a sign-in the push test route is closed (401)', r.status === 401, show(r));
+  r = await anon.get('/api/push/devices');
+  check('without a sign-in the device check is closed (401)', r.status === 401, show(r));
   if (!pushServer) {
     r = await admin.post('/api/push/test');
     check('push not set up -> the test route says so (503 PUSH_NOT_CONFIGURED), nothing crashes', r.status === 503 && r.json?.code === 'PUSH_NOT_CONFIGURED', show(r));
+    r = await admin.get('/api/push/devices');
+    check('push not set up -> the device check says so too (503 PUSH_NOT_CONFIGURED)', r.status === 503 && r.json?.code === 'PUSH_NOT_CONFIGURED', show(r));
   } else {
     const sleep = ms => new Promise(res => setTimeout(res, ms));
     const waitHit = async (since, pred = () => true, ms = 6000) => {
@@ -740,6 +912,24 @@ async function main() {
     check('"send me a test" works (200)', r.status === 200 && r.json?.ok === true, show(r));
     check('the test goes only to the signed-in person, to the right OneSignal app, with the REST key in the header', !!hit && ids(hit).length === 1 && ids(hit)[0] === meId && hit.body.app_id === PUSH_APP_ID && hit.auth === `Key ${PUSH_KEY}` && hit.body.target_channel === 'push', JSON.stringify(hit));
     check('the REST key never appears in the request body', !!hit && !JSON.stringify(hit.body).includes(PUSH_KEY));
+
+    since = pushHits.length;
+    r = await admin.get('/api/push/devices');
+    hit = pushHits.slice(since).find(h => h.method === 'GET');
+    check(
+      "the device check lists this person's push devices and leaves out email subscriptions",
+      r.status === 200 && r.json?.devices?.length === 1 && r.json.devices[0].id === 'sub-mock-1' && r.json.devices[0].kind === 'chrome' && r.json.devices[0].enabled === true && r.json.devices[0].os === 'Android 14',
+      show(r),
+    );
+    check('...and never sends the push address (or anyone\'s email) to the browser', !r.text.includes('SECRET-PUSH-ADDRESS') && !r.text.includes('fcm.example') && !r.text.includes('someone@example') && !/token/i.test(r.text), r.text.slice(0, 200));
+    check('it asks OneSignal about exactly this person, with the REST key in the header only', !!hit && hit.url.endsWith(`/users/by/external_id/${meId}`) && hit.auth === `Key ${PUSH_KEY}`, JSON.stringify(hit));
+    pushMode = 'nodevice';
+    r = await admin.get('/api/push/devices');
+    check('a person OneSignal has never heard of has no devices (not an error)', r.status === 200 && Array.isArray(r.json?.devices) && r.json.devices.length === 0, show(r));
+    pushMode = 'error';
+    r = await admin.get('/api/push/devices');
+    check('if OneSignal refuses, the check says so plainly (502), without leaking its answer', r.status === 502 && r.json?.code === 'PUSH_FAILED' && !r.text.includes('Invalid REST API key'), show(r));
+    pushMode = 'ok';
 
     since = pushHits.length;
     r = await admin.post('/api/sessions', pushBody);
@@ -1055,6 +1245,9 @@ async function cleanup() {
     if (created.tvs.length) await db.from('ath_tvs').delete().in('id', created.tvs);
     if (created.sessions.length) await db.from('ath_team_sessions').delete().in('id', created.sessions);
     if (created.messages.length) await db.from('ath_messages').delete().in('id', created.messages);
+    // Presets and folders made by the preset checks belong to the test admin too.
+    if (created.users.length) await db.from('ath_presets').delete().in('created_by', created.users);
+    if (created.users.length) await db.from('ath_preset_folders').delete().in('created_by', created.users);
     // Sessions created by the "copy a day" test belong to the test admin; sweep anything it created.
     if (created.users.length) await db.from('ath_team_sessions').delete().in('created_by', created.users);
     if (created.users.length) await db.from('ath_users').delete().in('id', created.users);

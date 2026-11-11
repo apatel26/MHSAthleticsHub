@@ -2,6 +2,7 @@ import 'server-only';
 import { after } from 'next/server';
 import { appUrl, pushConfig } from '@/lib/env';
 import type { PushMessage } from '@/lib/push-messages';
+import type { KnownDevice } from '@/lib/push-diagnosis';
 
 /**
  * Push notifications through OneSignal (the transport). Phones are found by OneSignal "external id" = our user id, which
@@ -75,6 +76,52 @@ export async function sendPush(userIds: string[], msg: PushMessage): Promise<Pus
   for (let i = 0; i < ids.length; i += CHUNK) results.push(await sendChunk(cfg, ids.slice(i, i + CHUNK), msg));
   if (results.includes('sent')) return 'sent';
   return results.includes('failed') ? 'failed' : 'no_device';
+}
+
+const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+
+/** Reads OneSignal's "view user" answer down to the few facts worth showing. The push address (token) is never copied. */
+export function interpretDevices(status: number, body: unknown): { ok: true; devices: KnownDevice[] } | { ok: false } {
+  if (status === 404) return { ok: true, devices: [] }; // OneSignal has never heard of this person
+  if (status < 200 || status >= 300) return { ok: false };
+  const subs = (body && typeof body === 'object' ? (body as { subscriptions?: unknown }).subscriptions : undefined) ?? [];
+  if (!Array.isArray(subs)) return { ok: true, devices: [] };
+  const devices: KnownDevice[] = [];
+  for (const raw of subs) {
+    const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const type = text(s.type, 40);
+    const id = text(s.id, 64);
+    if (!id || !type.endsWith('Push')) continue; // email and text-message subscriptions are not devices
+    const kind = type === 'ChromePush' ? 'chrome' : type === 'FirefoxPush' ? 'firefox' : type === 'SafariPush' ? 'safari' : 'other';
+    devices.push({ id, kind, enabled: s.enabled === true, model: text(s.device_model, 60), os: text(s.device_os, 40) });
+  }
+  return { ok: true, devices };
+}
+
+/**
+ * The devices OneSignal has signed up for this person (so the Settings page can tell "this phone never registered" from
+ * "it registered, the phone is blocking it"). Null when OneSignal could not be asked. Never throws.
+ */
+export async function listDevices(userId: string): Promise<KnownDevice[] | null> {
+  const cfg = pushConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(`${cfg.apiUrl}/apps/${cfg.appId}/users/by/external_id/${encodeURIComponent(userId)}`, {
+      headers: { Authorization: `Key ${cfg.restKey}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      cache: 'no-store',
+    });
+    const body: unknown = await res.json().catch(() => ({}));
+    const result = interpretDevices(res.status, body);
+    if (!result.ok) {
+      console.error('[push] could not look up devices:', res.status); // the answer is not logged: it holds push addresses
+      return null;
+    }
+    return result.devices;
+  } catch (e) {
+    console.error('[push] could not reach OneSignal to look up devices:', e instanceof Error ? e.message : 'unknown error');
+    return null;
+  }
 }
 
 /** Runs after the response has gone out (so saving stays fast). Outside a request it just runs. */

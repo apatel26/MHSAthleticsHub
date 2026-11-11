@@ -62,6 +62,34 @@ export const sessionInputSchema = z
   })
   .strict();
 
+// Workout presets (see lib/presets.ts). A preset is always made from a saved workout, which the server reads itself,
+// so the plan inside it can never be forged or oversized by the request.
+export const folderInputSchema = z.object({ name: z.string().trim().min(1, 'Enter a folder name').max(40) }).strict();
+
+export const presetCreateSchema = z
+  .object({
+    fromSessionId: idSchema,
+    name: z.string().trim().min(1, 'Enter a name for the preset').max(80),
+    folderId: idSchema.nullable().default(null),
+  })
+  .strict();
+
+export const presetUpdateSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Enter a name for the preset').max(80).optional(),
+    folderId: idSchema.nullable().optional(),
+  })
+  .strict()
+  .refine(v => v.name !== undefined || v.folderId !== undefined, 'Nothing to change');
+
+export const presetApplySchema = z
+  .object({
+    dates: z.array(ymdSchema).min(1, 'Choose at least one day').max(31, 'Choose up to 31 days at a time'),
+    team: z.string().trim().min(1, 'Enter a team').max(60).optional(),
+    startTime: timeSchema.nullable().optional(),
+  })
+  .strict();
+
 export const messageInputSchema = z
   .object({
     kind: z.enum(['quote', 'message']),

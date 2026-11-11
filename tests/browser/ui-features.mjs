@@ -318,6 +318,155 @@ try {
     ok('after removing it the workout keeps just the first group', JSON.stringify(gl2.json?.sessions?.find(s => s.team === `PW Groups ${stamp}`)?.groups?.map(g => g.name)) === JSON.stringify(['Squat rack']));
   });
 
+  // ── 3c. Schedule: month view and workout presets ───────────────────────────
+  await section(page, '3c. Schedule: month view and workout presets', async () => {
+    const pad = n => String(n).padStart(2, '0');
+    const [ty, tm] = TODAY.split('-').map(Number);
+    const [ny, nm] = tm === 12 ? [ty + 1, 1] : [ty, tm + 1];
+    const P1 = `${ny}-${pad(nm)}-10`;
+    const P2 = `${ny}-${pad(nm)}-11`;
+    const teamName = `PW Presets ${stamp}`;
+    const presetName = `${teamName} · Circuit`;
+
+    // This section makes its own workout (one group, one coach), so it never depends on another section having run.
+    const made0 = await api(ctx, 'POST', '/api/sessions', {
+      date: TODAY,
+      startTime: '15:30',
+      team: teamName,
+      title: 'Circuit',
+      notes: 'Bring straps',
+      plan: [{ type: 'block', id: 'pb1', label: 'Squat', kind: 'work', seconds: 30, exercises: [{ name: 'Back squat', reps: '5 x 5', side: 'both' }] }],
+      groups: [{ id: 'ga', name: 'Squat rack', coachIds: [created.userId] }],
+    });
+    ok('the preset test workout was created', made0.status === 200, JSON.stringify(made0.json));
+    await page.goto(`${BASE}/dashboard/schedule`);
+    await settle(page);
+
+    // Week / Month
+    const weekGrid = page.getByTestId('week-grid');
+    ok('the week view is the default: seven days', (await weekGrid.isVisible()) && (await weekGrid.getByRole('button').count()) === 7);
+    const weekLabel0 = await page.getByTestId('range-label').innerText();
+    await page.getByTestId('view-month').click();
+    const monthGrid = page.getByTestId('month-grid');
+    await monthGrid.waitFor({ timeout: 8000 });
+    const cells = await monthGrid.locator('[data-testid^="day-"]').count();
+    ok('the switch at the top shows the whole month (4 to 6 weeks of days)', cells >= 28 && cells <= 42 && cells % 7 === 0, `${cells} days`);
+    ok('...and the week view is gone while it is on', (await weekGrid.count()) === 0);
+    const monthLabel0 = await page.getByTestId('range-label').innerText();
+    ok('the heading names the month', /^[A-Z][a-z]+ \d{4}$/.test(monthLabel0), monthLabel0);
+    ok("today's cell is marked pressed and counts its workouts", /[1-9]\d* workouts?/.test((await monthGrid.getByTestId(`day-${TODAY}`).getAttribute('aria-label')) ?? ''));
+    await page.getByRole('button', { name: 'Next month' }).click();
+    await page.waitForFunction(label => document.querySelector('[data-testid="range-label"]')?.textContent !== label, monthLabel0);
+    ok('Next month moves the calendar on', (await page.getByTestId('range-label').innerText()) !== monthLabel0);
+    await page.getByRole('button', { name: 'Today' }).click();
+    await page.waitForFunction(label => document.querySelector('[data-testid="range-label"]')?.textContent === label, monthLabel0);
+    await monthGrid.getByTestId(`day-${TODAY}`).click();
+    ok("pressing a day shows that day's workouts below, as in the week view", await page.locator('article', { hasText: teamName }).first().isVisible());
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-schedule-month.png` });
+    await page.reload();
+    await settle(page);
+    await page.getByTestId('month-grid').waitFor({ timeout: 8000 });
+    ok('the view you chose is remembered after a reload', await page.getByTestId('month-grid').isVisible());
+    await page.getByTestId('view-week').click();
+    await page.getByTestId('week-grid').waitFor({ timeout: 8000 });
+    ok('and the week view comes back, still one week', (await page.getByTestId('week-grid').getByRole('button').count()) === 7 && (await page.getByTestId('range-label').innerText()) === weekLabel0);
+
+    // Presets panel
+    const panel = page.getByTestId('presets-panel');
+    await panel.getByTestId('new-folder').waitFor({ timeout: 10000 });
+    const pb = await panel.boundingBox();
+    const mb = await page.getByTestId('range-label').boundingBox();
+    ok('the Presets panel sits on the left, beside the calendar', !!pb && !!mb && pb.x + pb.width <= mb.x + 1, JSON.stringify({ pb, mb }));
+
+    // Save a workout as a preset, into a brand-new folder
+    const card = page.locator('article', { hasText: teamName }).first();
+    await card.getByTestId('save-as-preset').click();
+    let dlg = page.getByRole('dialog', { name: 'Save as preset' });
+    ok('"Save as preset" suggests a name from the team and title', (await dlg.getByTestId('preset-name').inputValue()) === presetName, await dlg.getByTestId('preset-name').inputValue());
+    await dlg.getByTestId('preset-folder-select').selectOption('__new__');
+    await dlg.getByTestId('preset-new-folder').pressSequentially(`PW Folder ${stamp}`, { delay: 8 });
+    await dlg.getByTestId('preset-save').click();
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+    const folder = panel.locator('section', { hasText: `PW Folder ${stamp}` });
+    await folder.waitFor({ timeout: 8000 });
+    ok('the new folder is in the panel with the preset inside it', await folder.getByText(presetName).isVisible());
+    const listed = await api(ctx, 'GET', '/api/presets');
+    const mine = listed.json?.presets?.find(p => p.name === presetName);
+    const myFolder = listed.json?.folders?.find(f => f.name === `PW Folder ${stamp}`);
+    ok('the server has the preset, in that folder, without the coach in charge', !!mine && mine.folderId === myFolder?.id && mine.groups.every(g => g.coachIds.length === 0), JSON.stringify(mine));
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-schedule-presets.png` });
+
+    // Apply it to days: today (already has it), and two days next month
+    const row = folder.locator('li', { hasText: teamName });
+    await row.getByTestId('preset-apply').click();
+    dlg = page.getByRole('dialog', { name: 'Apply preset' });
+    ok('Apply starts with the open day ticked and the preset\'s team filled in', (await dlg.getByTestId('apply-days').innerText()).length > 0 && (await dlg.getByTestId('apply-team').inputValue()) === teamName);
+    ok('...and a calendar to pick any days', await dlg.getByTestId('day-picker').isVisible());
+    await dlg.getByRole('button', { name: 'Next month' }).click();
+    await dlg.getByTestId(`pick-${P1}`).click();
+    await dlg.getByTestId(`pick-${P2}`).click();
+    ok('picked days become chips, and the button says how many', (await dlg.getByTestId('apply-days').locator('.chip').count()) === 3 && (await dlg.getByTestId('apply-go').innerText()).includes('Add to 3 days'));
+    await dlg.getByTestId(`pick-${P2}`).click();
+    ok('tapping a ticked day un-ticks it', (await dlg.getByTestId('apply-days').locator('.chip').count()) === 2);
+    await dlg.getByTestId(`pick-${P2}`).click();
+    await dlg.getByTestId('apply-go').click();
+    await dlg.waitFor({ state: 'hidden', timeout: 15000 });
+    await page.getByText(/Added to 2 days/).first().waitFor({ timeout: 8000 });
+    ok('it adds the 2 new days and skips today, which already has it (told in the message)', /Skipped 1/.test((await page.getByText(/Added to 2 days/).first().innerText()) ?? ''));
+    const made = await api(ctx, 'GET', `/api/sessions?from=${P1}&to=${P2}`);
+    const madeMine = (made.json?.sessions ?? []).filter(s => s.team === teamName);
+    ok('the server really has a workout on each of those days, with the groups and nobody in charge', madeMine.length === 2 && madeMine.every(s => s.title === 'Circuit' && s.groups.length === 1 && s.groups[0].coachIds.length === 0), JSON.stringify(madeMine.map(s => [s.date, s.groups])));
+    const today = await api(ctx, 'GET', `/api/sessions?date=${TODAY}`);
+    ok("today didn't get a second copy", (today.json?.sessions ?? []).filter(s => s.team === teamName).length === 1);
+    ok('the page jumped to the first new day and shows it', await page.locator('article', { hasText: teamName }).first().isVisible());
+
+    // Rename and move out of the folder, then drag back in
+    await row.getByTestId('preset-edit').click();
+    dlg = page.getByRole('dialog', { name: 'Edit preset' });
+    const nameBox = dlg.getByTestId('preset-name');
+    await nameBox.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await nameBox.pressSequentially(`PW Renamed ${stamp}`, { delay: 8 });
+    await dlg.getByTestId('preset-folder-select').selectOption('');
+    await dlg.getByTestId('preset-save').click();
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+    const loose = panel.getByTestId('folder-none');
+    await loose.getByText(`PW Renamed ${stamp}`).waitFor({ timeout: 8000 });
+    ok('renamed, and moved out of its folder (it is under "No folder" now)', await loose.getByText(`PW Renamed ${stamp}`).isVisible());
+    if (ENGINE === 'chromium') {
+      await panel.getByTestId(`preset-${mine.id}`).dragTo(panel.getByTestId(`folder-${myFolder.id}`));
+      await folder.getByText(`PW Renamed ${stamp}`).waitFor({ timeout: 8000 });
+      await sleep(600);
+      const moved = await api(ctx, 'GET', '/api/presets');
+      ok('dragging a preset onto a folder moves it there (and the server agrees)', moved.json?.presets?.find(p => p.id === mine.id)?.folderId === myFolder.id);
+    } else {
+      console.log('  (drag and drop is checked in Chromium)');
+    }
+
+    // On a phone the panel folds away until it is asked for
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    ok('on a phone the preset list is folded away to start with', !(await panel.locator('section').first().isVisible()));
+    await page.getByTestId('presets-toggle').click();
+    ok('...and one tap opens it', await panel.locator('section').first().isVisible());
+    ok('...with no sideways scrolling', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-schedule-presets-phone.png` });
+    await page.getByTestId('presets-toggle').click();
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.waitForTimeout(300);
+
+    // Delete the preset, then the folder
+    page.once('dialog', d => void d.accept());
+    await panel.getByTestId(`preset-${mine.id}`).getByTestId('preset-delete').click();
+    await panel.getByTestId(`preset-${mine.id}`).waitFor({ state: 'detached', timeout: 8000 });
+    const afterDelete = await api(ctx, 'GET', `/api/sessions?from=${P1}&to=${P2}`);
+    ok('deleting a preset removes it, but the workouts made from it stay', (await api(ctx, 'GET', '/api/presets')).json?.presets?.every(p => p.id !== mine.id) && (afterDelete.json?.sessions ?? []).filter(s => s.team === teamName).length === 2);
+    page.once('dialog', d => void d.accept());
+    await panel.getByRole('button', { name: `Delete folder PW Folder ${stamp}` }).click();
+    await folder.waitFor({ state: 'detached', timeout: 8000 });
+    ok('deleting the folder removes it', (await api(ctx, 'GET', '/api/presets')).json?.folders?.every(f => f.id !== myFolder.id));
+  });
+
   // ── TV setup via the API (quotes, TV, a two-sided workout) ─────────────────
   const qb = await api(ctx, 'POST', '/api/messages', { kind: 'quote', text: QB, author: '' });
   const mgot = await api(ctx, 'GET', '/api/messages');
@@ -870,6 +1019,8 @@ try {
   try {
     if (created.tvs.length) await db.from('ath_tvs').delete().in('id', created.tvs);
     await db.from('ath_team_sessions').delete().eq('created_by', created.userId);
+    await db.from('ath_presets').delete().eq('created_by', created.userId);
+    await db.from('ath_preset_folders').delete().eq('created_by', created.userId);
     if (created.messages.length) await db.from('ath_messages').delete().in('id', created.messages);
     await db.from('ath_users').delete().eq('id', created.userId);
     await db.from('ath_audit_log').delete().gte('created_at', startedAt);
