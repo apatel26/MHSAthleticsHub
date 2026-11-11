@@ -221,6 +221,23 @@ async function main() {
   for (let i = 0; i < 6; i++) last = await limited.post('/api/auth/login', { username: `lockout.${stamp}`, password: 'nope-nope-1' });
   check('6th wrong attempt for one username -> 429', last.status === 429, show(last));
 
+  // Behind Cloudflare every visitor reaches the app from a shared Cloudflare address and the real visitor is in cf-connecting-ip.
+  // (In production Vercel fills in x-real-ip with the Cloudflare address; here the test sets both by hand.) The 20-per-visitor
+  // limit must count the visitor, not Cloudflare, and a header forged by someone who skipped Cloudflare must not be believed.
+  const rnd = () => 1 + Math.floor(Math.random() * 250);
+  const wrongLogin = (n, headers) => anon.req('POST', '/api/auth/login', { body: { username: `ipcheck.${stamp}.${n}`, password: 'nope-nope-1' }, headers });
+  const viaCloudflare = visitor => ({ 'x-real-ip': '172.64.9.9', 'cf-connecting-ip': visitor });
+  const attacker = `198.51.${rnd()}.${rnd()}`;
+  for (let i = 0; i < 20; i++) await wrongLogin(i, viaCloudflare(attacker));
+  r = await wrongLogin('a', viaCloudflare(attacker));
+  check('20 wrong sign-ins from one visitor behind Cloudflare -> that visitor is slowed down (429)', r.status === 429, show(r));
+  r = await wrongLogin('b', viaCloudflare(`198.51.${rnd()}.${rnd()}`));
+  check('a different visitor behind the same Cloudflare address is NOT locked out (401, not 429)', r.status === 401, show(r));
+  const direct = `192.0.2.${rnd()}`; // not a Cloudflare address, so the cf-connecting-ip header below is a forgery
+  for (let i = 0; i < 20; i++) await wrongLogin(`f${i}`, { 'x-real-ip': direct, 'cf-connecting-ip': `198.51.${rnd()}.${rnd()}` });
+  r = await wrongLogin('g', { 'x-real-ip': direct, 'cf-connecting-ip': `198.51.${rnd()}.${rnd()}` });
+  check('a forged Cloudflare header does not give a fresh allowance (still 429)', r.status === 429, show(r));
+
   const admin = new Client();
   r = await admin.post('/api/auth/login', { username: ADMIN.username, password: ADMIN.temp });
   check('login with the temporary password works', r.status === 200 && r.json?.mustChangePassword === true, show(r));

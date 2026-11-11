@@ -27,7 +27,7 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Timer engine (pure, fully unit tested) | `lib/timer/engine.ts` |
 | TV and phone live view | `components/useTvFeed.ts`, `components/tv/*`, `app/tv/*` |
 | Field encryption (AES-256-GCM) | `lib/crypto.ts` |
-| Sessions, passwords, rate limits | `lib/session-token.ts`, `lib/password.ts`, `lib/rate-limit.ts` |
+| Sessions, passwords, rate limits | `lib/session-token.ts`, `lib/password.ts`, `lib/rate-limit.ts`, `lib/client-ip.ts` (which visitor a request came from, behind Cloudflare) |
 | Secured API wrapper (CSRF, auth, validation) | `lib/http.ts` |
 | Database schema | `supabase/schema.sql` |
 | Daily email | `app/api/cron/digest/route.ts`, `vercel.json` |
@@ -130,15 +130,24 @@ Without those variables, `npm run test:e2e` only checks that everything behaves 
 
 The end-to-end test drives the real app (sign-in, forced password change, people, workouts, TV pairing, timer commands,
 concurrency, encryption at rest, rate limits, CSRF) and refuses to run against production. The browser test types with
-real key presses (set `ENGINE=webkit` to use Safari's engine) and also refuses to run against production.
+real key presses (set `ENGINE=webkit` to use Safari's engine) and also refuses to run against production. Run the
+WebKit pass against `npm run dev`, not a production build: the production security policy tells browsers to upgrade
+every request to HTTPS, WebKit applies that to `http://localhost` too, nothing loads, and the page never becomes
+interactive. (That is a limit of testing on localhost, not a problem on the real HTTPS site.) CI runs lint, the type
+check, the unit tests and a production build on every push.
 
 ## Security notes
 
 - Passwords: bcrypt (cost 12), never stored or logged. The department rule is simple: any password with 4 or more
   characters (up to 72 bytes). Because short passwords are easier to guess, sign-in is rate limited per username and per
-  IP (5 wrong tries per username and 20 per IP in 15 minutes).
+  visitor (5 wrong tries per username and 20 per visitor in 15 minutes). The site is served through Cloudflare, so the
+  "visitor" is the real address Cloudflare reports (`cf-connecting-ip`), believed only when the connection really comes from
+  Cloudflare's published ranges (a forged header is ignored), and an IPv6 visitor is counted by their whole /64 range.
 - Sessions: signed, HttpOnly, SameSite=Lax cookies that last 24 hours. Changing or resetting a password signs the
-  person out everywhere. Deactivating someone takes effect immediately.
+  person out everywhere. Deactivating someone takes effect immediately. `proxy.ts` only checks a cookie's signature; the
+  database check happens in the page. For that reason the sign-in page never redirects on the signature alone (it did once,
+  and a cookie the database no longer accepted bounced between `/dashboard` and `/login` until the browser said "too many
+  redirects"). `tests/proxy.test.ts` and the stale-cookie checks in the end-to-end test guard this.
 - Every `/api` route validates input (unknown fields are rejected), checks the request came from our own site (CSRF),
   and never returns internal error details.
 - Database: row-level security is on for every table with no policies, and `anon` is revoked. Only the server key works.

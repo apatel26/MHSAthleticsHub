@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import { ApiError } from '@/lib/errors';
 import { loadUser, type AuthedUser } from '@/lib/auth';
 import { sessionCookieName } from '@/lib/session-token';
+import { clientIpFrom } from '@/lib/client-ip';
 import { secrets } from '@/lib/env';
 import { sha256Hex, safeEqualHex } from '@/lib/crypto';
 
@@ -12,12 +13,9 @@ export { ApiError };
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MAX_BODY_BYTES = 200_000;
 
+/** Which visitor sent the request (used only for the sign-in and TV-pairing limits). The site is behind Cloudflare: see lib/client-ip.ts. */
 export function clientIp(req: NextRequest): string {
-  return (
-    req.headers.get('x-real-ip') ||
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    'unknown'
-  );
+  return clientIpFrom(req.headers);
 }
 
 /**

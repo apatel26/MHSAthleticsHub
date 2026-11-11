@@ -1,4 +1,5 @@
 import 'server-only';
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { createSessionToken, SESSION_TTL_SEC, sessionCookieAttributes, sessionCookieName, verifySessionToken } from '@/lib/session-token';
@@ -17,10 +18,15 @@ export async function loadUser(token: string | undefined | null): Promise<Authed
   return { ...toPublic(row), sessionVersion: row.session_version };
 }
 
-export async function getSessionUser(): Promise<AuthedUser | null> {
+/**
+ * The signed-in person for the page being drawn. The root layout, the dashboard layout and the page itself all ask,
+ * and `cache` makes them share one database lookup per request instead of making three or four identical ones.
+ * Only used while drawing pages: nothing that changes the sign-in cookie reads it afterwards in the same request.
+ */
+export const getSessionUser = cache(async (): Promise<AuthedUser | null> => {
   const jar = await cookies();
   return loadUser(jar.get(sessionCookieName())?.value);
-}
+});
 
 export async function startSession(row: UserRow): Promise<void> {
   const jar = await cookies();

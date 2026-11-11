@@ -27,7 +27,7 @@ interface StateResponse {
 }
 
 // While a workout runs every screen polls each second so pauses and skips appear instantly. When nothing is running
-// there is no hurry, so polling slows to every 3 seconds: this keeps an always-on TV well inside hosting limits.
+// there is no hurry, so polling slows to every 2 seconds (every 5 when the tab is hidden) to keep an always-on TV's load down.
 const POLL_ACTIVE_MS = 1000;
 const POLL_IDLE_MS = 2000;
 const POLL_HIDDEN_MS = 5000;

@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: hashFiles('package.json') != ''
         with:
-          node-version: 20
+          node-version: 22 # the app requires Node 22 or newer (package.json engines)
           cache: npm
 
       - name: Install
@@ -37,6 +37,11 @@ jobs:
       - name: Type check
         if: hashFiles('tsconfig.json') != ''
         run: npx tsc --noEmit
+
+      # The unit tests use fixed fake keys from vitest.config.mts, so they need no secrets and never touch a real database.
+      - name: Unit tests
+        if: hashFiles('package.json') != ''
+        run: npm test
 
       # Placeholder values only: CI never sees real keys.
       - name: Build
