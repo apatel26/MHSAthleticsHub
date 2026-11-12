@@ -3,7 +3,7 @@ import { deleteSession, getSession, updateSession } from '@/lib/team-sessions';
 import { audit } from '@/lib/audit';
 import { notifyAssignments, notifySnapshot, notifyWorkout } from '@/lib/notify';
 import { dayWord, sameWorkout } from '@/lib/push-messages';
-import { idSchema, sessionInputSchema } from '@/lib/schemas';
+import { idSchema, sessionUpdateSchema } from '@/lib/schemas';
 
 function parseId(raw: string): string {
   const id = idSchema.safeParse(raw);
@@ -19,7 +19,8 @@ export const GET = api<{ id: string }>({ auth: 'user' }, async ({ params }) => {
 
 export const PUT = api<{ id: string }>({ auth: 'user' }, async ({ req, params, user }) => {
   const id = parseId(params.id);
-  const input = await readJson(req, sessionInputSchema);
+  // `groups` is optional on an edit: leaving it out keeps the groups and coaches the workout has (see Coaches on Site).
+  const input = await readJson(req, sessionUpdateSchema);
   const before = await notifySnapshot(() => getSession(id));
   const session = await updateSession(id, input);
   await audit({ id: user.id, username: user.username }, 'session.update', 'team_session', id, { date: input.date });

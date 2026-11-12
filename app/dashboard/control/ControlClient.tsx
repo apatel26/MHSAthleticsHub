@@ -235,7 +235,7 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
               {coachCount > 0
                 ? `Tells the ${coachCount} coach${coachCount === 1 ? '' : 'es'} in charge of this workout's groups that a switch is 1 minute away. Nothing changes on the TV.`
                 : runningSession
-                  ? 'This workout has no groups with coaches yet, so nobody would be warned. Add them under Schedule, Edit.'
+                  ? 'This workout has no groups with coaches yet, so nobody would be warned. Add them with Coaches on Site on the Schedule page.'
                   : "Tells the coaches in charge of this workout's groups that a switch is 1 minute away. Nothing changes on the TV."}
             </p>
           </div>
@@ -253,7 +253,7 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
               {coachCount > 0
                 ? `Flashes the TV and alerts the ${coachCount} coach${coachCount === 1 ? '' : 'es'} in charge of this workout's groups.`
                 : runningSession
-                  ? 'This workout has no groups with coaches yet, so this only flashes the TV. Add them under Schedule, Edit.'
+                  ? 'This workout has no groups with coaches yet, so this only flashes the TV. Add them with Coaches on Site on the Schedule page.'
                   : "Flashes the TV and alerts the coaches in charge of this workout's groups."}
             </p>
           </div>

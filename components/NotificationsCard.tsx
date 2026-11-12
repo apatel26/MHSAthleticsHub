@@ -30,7 +30,7 @@ const PRESETS: Array<{ id: Preset; label: string; hint: string }> = [
 
 const SCOPES: Array<{ id: Scope; title: string; hint: string }> = [
   { id: 'all', title: 'All workouts', hint: "Hear about every team's workout." },
-  { id: 'mine', title: "Only workouts I'm in charge of", hint: 'Hear about a workout only if you are in one of its groups. Coaches are added to groups under Schedule, Edit.' },
+  { id: 'mine', title: "Only workouts I'm in charge of", hint: 'Hear about a workout only if you are in one of its groups. Coaches are added to groups with Coaches on Site on the Schedule page.' },
 ];
 
 /**

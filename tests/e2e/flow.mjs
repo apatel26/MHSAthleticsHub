@@ -503,12 +503,155 @@ async function main() {
   check('groups can be cleared', r.status === 200 && r.json?.session?.groups?.length === 0, show(r));
   r = await admin.put(`/api/sessions/${gsid0}`, groupsBody);
   check('and put back', r.status === 200 && r.json?.session?.groups?.length === 2, show(r));
+
+  // Editing a workout without mentioning groups keeps who is in charge: they are changed with "Coaches on Site".
+  const groupsBodyNoGroups = { ...groupsBody };
+  delete groupsBodyNoGroups.groups;
+  r = await admin.put(`/api/sessions/${gsid0}`, { ...groupsBodyNoGroups, title: 'Circuit v2' });
+  check(
+    'editing a workout without sending groups keeps its groups and coaches',
+    r.status === 200 && r.json?.session?.title === 'Circuit v2' && JSON.stringify(r.json.session.groups.map(g => [g.name, g.coachIds])) === JSON.stringify([['Group A', [U1, U2]], ['Group B', [U2]]]),
+    show(r),
+  );
+  const beforeCoaches = await admin.get(`/api/sessions/${gsid0}`);
+  check('...and they are still there when read back', beforeCoaches.json?.session?.groups?.length === 2 && beforeCoaches.json.session.title === 'Circuit v2', show(beforeCoaches));
+
+  // Coaches on Site: PUT /api/sessions/:id/groups replaces just the groups.
+  const gUrl = `/api/sessions/${gsid0}/groups`;
+  r = await anon.put(gUrl, { groups: [] });
+  check('Coaches on Site needs a sign-in (401)', r.status === 401, show(r));
+  r = await admin.put('/api/sessions/00000000-0000-4000-8000-000000000000/groups', { groups: [] });
+  check('...an unknown workout is 404', r.status === 404, show(r));
+  r = await admin.put('/api/sessions/not-an-id/groups', { groups: [] });
+  check('...and so is a made-up id', r.status === 404, show(r));
+  for (const [label, body] of [
+    ['a group without a name', { groups: [{ id: 'x', name: '  ', coachIds: [] }] }],
+    ['two groups with the same name', { groups: [{ id: 'a', name: 'Same', coachIds: [] }, { id: 'b', name: 'same', coachIds: [] }] }],
+    ['a coach that is not a real person id', { groups: [{ id: 'a', name: 'A', coachIds: ['nope'] }] }],
+    ['more than 12 groups', { groups: Array.from({ length: 13 }, (_, i) => ({ id: `g${i}`, name: `G${i}`, coachIds: [] })) }],
+    ['no list of groups at all', {}],
+    ['something else smuggled in with the groups', { groups: [], title: 'sneaky' }],
+  ]) {
+    r = await admin.put(gUrl, body);
+    check(`Coaches on Site refuses ${label} (400)`, r.status === 400, show(r));
+  }
+  r = await admin.get(`/api/sessions/${gsid0}`);
+  check('...and none of those refused saves changed anything', r.json?.session?.groups?.length === 2, show(r));
+  r = await admin.put(gUrl, { groups: [{ id: 'solo', name: 'Squat rack', coachIds: [U1, U1] }] });
+  check(
+    'Coaches on Site replaces the groups and nothing else (same title, team and blocks); a coach listed twice is kept once',
+    r.status === 200 &&
+      JSON.stringify(r.json?.session?.groups) === JSON.stringify([{ id: 'solo', name: 'Squat rack', coachIds: [U1] }]) &&
+      r.json.session.title === 'Circuit v2' &&
+      r.json.session.team === groupsBody.team &&
+      JSON.stringify(r.json.session.plan) === JSON.stringify(beforeCoaches.json.session.plan),
+    show(r),
+  );
+  const gRow2 = (await db.from('ath_team_sessions').select('groups_enc').eq('id', gsid0).single()).data;
+  check('...and the new groups are ciphertext at rest too', gRow2?.groups_enc?.startsWith('v1.') && !JSON.stringify(gRow2).includes('Squat rack') && !JSON.stringify(gRow2).includes(U1));
+  const groupAudit = (await db.from('ath_audit_log').select('action, entity_id, details_enc').eq('action', 'session.groups').eq('entity_id', gsid0)).data ?? [];
+  check('...and it is in the audit log, with the details encrypted', groupAudit.length >= 1 && groupAudit.every(a => a.details_enc?.startsWith('v1.')), JSON.stringify(groupAudit));
+  r = await admin.put(gUrl, { groups: [] });
+  check('an empty list takes every group off', r.status === 200 && r.json?.session?.groups?.length === 0 && (await db.from('ath_team_sessions').select('groups_enc').eq('id', gsid0).single()).data?.groups_enc === null, show(r));
+  r = await admin.put(`/api/sessions/${gsid0}`, groupsBody); // the original title and groups, for the checks below
+  check('...and the workout can be put back as it was', r.status === 200 && r.json?.session?.groups?.length === 2 && r.json.session.title === 'Circuit', show(r));
   const farDay = addDays(TODAY, 20);
   r = await admin.post('/api/sessions/copy', { from: TODAY, to: farDay });
   const farCopies = r.json?.sessions ?? [];
   farCopies.forEach(s => created.sessions.push(s.id));
   const copiedGroups = farCopies.find(s => s.team === groupsBody.team);
   check('copying a day keeps each workout\'s groups and coaches', r.status === 200 && JSON.stringify(copiedGroups?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Group A', [U1, U2]], ['Group B', [U2]]]), show(r));
+
+  section('5b2. Coach presets (the left side of Coaches on Site)');
+  {
+    const NO_SUCH = '00000000-0000-4000-8000-000000000000';
+    const tableThere = !(await db.from('ath_group_presets').select('id').limit(1)).error;
+    if (!tableThere) console.log('  - ath_group_presets is not on this database yet (run supabase/schema.sql): checking the "not ready" answers instead of saving');
+    const g1 = { id: 'a', name: 'Group A', coachIds: [U1, U2] };
+    const g2 = { id: 'b', name: 'Group B', coachIds: [U2] };
+    const presetName = `E2E coaches ${stamp}`;
+
+    r = await anon.get('/api/group-presets');
+    check('without a sign-in the coach presets are closed (401)', r.status === 401, show(r));
+    r = await anon.post('/api/group-presets', { name: 'x', groups: [g1] });
+    check('...and so is saving one (401)', r.status === 401, show(r));
+    r = await anon.patch(`/api/group-presets/${NO_SUCH}`, { name: 'x' });
+    check('...and changing one (401)', r.status === 401, show(r));
+    r = await anon.del(`/api/group-presets/${NO_SUCH}`);
+    check('...and deleting one (401)', r.status === 401, show(r));
+
+    // Bad requests are refused before the database is even asked, so these hold with or without the table.
+    for (const [label, body] of [
+      ['a blank name', { name: '   ', groups: [g1] }],
+      ['a name that is too long', { name: 'x'.repeat(61), groups: [g1] }],
+      ['no groups', { name: 'Empty', groups: [] }],
+      ['a group without a name', { name: 'N', groups: [{ id: 'x', name: ' ', coachIds: [] }] }],
+      ['two groups with the same name', { name: 'N', groups: [g1, { ...g2, name: 'group a' }] }],
+      ['a coach that is not a real person id', { name: 'N', groups: [{ id: 'x', name: 'X', coachIds: ['nope'] }] }],
+      ['more than 12 groups', { name: 'N', groups: Array.from({ length: 13 }, (_, i) => ({ id: `g${i}`, name: `G${i}`, coachIds: [] })) }],
+      ['an extra field', { name: 'N', groups: [g1], folder: 'x' }],
+    ]) {
+      r = await admin.post('/api/group-presets', body);
+      check(`a coach preset with ${label} is refused (400)`, r.status === 400, show(r));
+    }
+    r = await admin.patch(`/api/group-presets/${NO_SUCH}`, {});
+    check('changing nothing is refused (400)', r.status === 400, show(r));
+    r = await admin.patch('/api/group-presets/not-an-id', { name: 'x' });
+    check('a made-up id is 404', r.status === 404, show(r));
+    r = await admin.del('/api/group-presets/not-an-id');
+    check('...for deleting too', r.status === 404, show(r));
+
+    if (!tableThere) {
+      r = await admin.get('/api/group-presets');
+      check('without the table, listing says "not ready" (503 GROUP_PRESETS_NOT_READY), never a crash', r.status === 503 && r.json?.code === 'GROUP_PRESETS_NOT_READY', show(r));
+      r = await admin.post('/api/group-presets', { name: presetName, groups: [g1] });
+      check('...so does saving one', r.status === 503 && r.json?.code === 'GROUP_PRESETS_NOT_READY', show(r));
+      r = await admin.patch(`/api/group-presets/${NO_SUCH}`, { name: 'x' });
+      check('...and changing one', r.status === 503 && r.json?.code === 'GROUP_PRESETS_NOT_READY', show(r));
+      r = await admin.del(`/api/group-presets/${NO_SUCH}`);
+      check('...and deleting one', r.status === 503 && r.json?.code === 'GROUP_PRESETS_NOT_READY', show(r));
+      r = await admin.put(gUrl, { groups: [g1] });
+      check('...while choosing the coaches for a workout still works without any preset', r.status === 200 && r.json?.session?.groups?.length === 1, show(r));
+      r = await admin.put(`/api/sessions/${gsid0}`, groupsBody);
+    } else {
+      r = await admin.get('/api/group-presets');
+      check('the list of coach presets is open to signed-in people', r.status === 200 && Array.isArray(r.json?.presets), show(r));
+      r = await admin.post('/api/group-presets', { name: `  ${presetName}  `, groups: [{ ...g1, coachIds: [U1, U2, U1] }, g2] });
+      const pid = r.json?.preset?.id;
+      check('saving the groups and coaches as a named preset works; a coach listed twice is kept once', r.status === 200 && !!pid && r.json.preset.name === presetName && JSON.stringify(r.json.preset.groups[0].coachIds) === JSON.stringify([U1, U2]), show(r));
+      const pRow = (await db.from('ath_group_presets').select('*').eq('id', pid).single()).data;
+      check('the preset name, groups and coaches are ciphertext at rest', pRow?.name_enc?.startsWith('v1.') && pRow?.groups_enc?.startsWith('v1.') && !JSON.stringify(pRow).includes('E2E coaches') && !JSON.stringify(pRow).includes('Group A') && !JSON.stringify(pRow).includes(U1));
+      r = await admin.get('/api/group-presets');
+      const listed = (r.json?.presets ?? []).find(p => p.id === pid);
+      check('it shows up in the list with its groups', r.status === 200 && !!listed && listed.groups.length === 2 && listed.groups[1].name === 'Group B', show(r));
+      r = await admin.post('/api/group-presets', { name: presetName.toUpperCase().replace('E2E', 'e2e  '), groups: [g1] });
+      check('a second preset with the same name (any capitals, extra spaces) is refused (409 GROUP_PRESET_EXISTS)', r.status === 409 && r.json?.code === 'GROUP_PRESET_EXISTS', show(r));
+
+      const otherName = `E2E other ${stamp}`;
+      r = await admin.post('/api/group-presets', { name: otherName, groups: [g2] });
+      const pid2 = r.json?.preset?.id;
+      check('a second preset with another name is fine', r.status === 200 && !!pid2, show(r));
+      r = await admin.patch(`/api/group-presets/${pid}`, { groups: [g2] });
+      check('"Replace preset" swaps the groups and keeps the name', r.status === 200 && r.json?.preset?.name === presetName && r.json.preset.groups.length === 1 && r.json.preset.groups[0].name === 'Group B', show(r));
+      r = await admin.patch(`/api/group-presets/${pid}`, { name: otherName.toLowerCase() });
+      check('renaming to a name another preset has is refused (409)', r.status === 409 && r.json?.code === 'GROUP_PRESET_EXISTS', show(r));
+      r = await admin.patch(`/api/group-presets/${pid}`, { name: presetName.toLowerCase() });
+      check('...but its own name in other capitals is fine', r.status === 200 && r.json?.preset?.name === presetName.toLowerCase(), show(r));
+
+      // Saving a preset never changes a workout, and applying one is just choosing the groups: nothing links them.
+      r = await admin.get(`/api/sessions/${gsid0}`);
+      check('saving presets did not change any workout', r.json?.session?.groups?.length === 2, show(r));
+
+      r = await admin.del(`/api/group-presets/${pid}`);
+      check('a preset can be deleted', r.status === 200, show(r));
+      r = await admin.del(`/api/group-presets/${pid}`);
+      check('...and deleting it again says it is gone (404)', r.status === 404 && r.json?.code === 'GROUP_PRESET_NOT_FOUND', show(r));
+      r = await admin.patch(`/api/group-presets/${pid}`, { name: 'back from the dead' });
+      check('...as does changing it (404)', r.status === 404 && r.json?.code === 'GROUP_PRESET_NOT_FOUND', show(r));
+      r = await admin.del(`/api/group-presets/${pid2}`);
+      check('the other test preset is cleaned up', r.status === 200, show(r));
+    }
+  }
 
   section('5c. Workout presets and folders');
   {
@@ -1159,6 +1302,32 @@ async function main() {
       `${show(r)} ${batch.map(title).join(' | ')}`,
     );
 
+    // Coaches on Site (PUT /groups) tells a newly added coach too, but never announces a changed workout
+    since = pushHits.length;
+    const gB3 = { ...gB2, coachIds: [gc2.id, gc3.id, gc4.id] };
+    r = await admin.put(`/api/sessions/${gsid}/groups`, { groups: [gA, gB3] });
+    await sleep(2200);
+    batch = pushHits.slice(since);
+    check(
+      'Coaches on Site tells only the newly added coach, and does not announce a changed workout',
+      r.status === 200 && batch.length === 1 && title(batch[0]).startsWith("You're assigned") && ids(batch[0]).length === 1 && ids(batch[0])[0] === gc4.id && /Group B/.test(batch[0].body.contents.en),
+      `${show(r)} ${batch.map(title).join(' | ')}`,
+    );
+    since = pushHits.length;
+    r = await admin.put(`/api/sessions/${gsid}/groups`, { groups: [gA, gB2] });
+    check('taking a coach off a group tells nobody', r.status === 200 && (await quiet(since)), `${show(r)} ${pushHits.length - since} sent`);
+    since = pushHits.length;
+    const gBodyNoGroups = { ...gBody };
+    delete gBodyNoGroups.groups;
+    r = await admin.put(`/api/sessions/${gsid}`, { ...gBodyNoGroups, title: 'Rotation (edited)' });
+    await sleep(2200);
+    batch = pushHits.slice(since);
+    check(
+      'editing the workout without groups announces the change, sends no "you are assigned" messages, and keeps the coaches',
+      r.status === 200 && batch.some(h => title(h).startsWith('Workout updated')) && !batch.some(h => title(h).startsWith("You're assigned")) && r.json?.session?.groups?.length === 2,
+      `${show(r)} ${batch.map(title).join(' | ')}`,
+    );
+
     // Switch groups
     const tv2r = await admin.post('/api/tvs', { name: `E2E Switch TV ${stamp}` });
     const tv2id = tv2r.json?.tv?.id;
@@ -1366,6 +1535,8 @@ async function cleanup() {
     // Presets and folders made by the preset checks belong to the test admin too.
     if (created.users.length) await db.from('ath_presets').delete().in('created_by', created.users);
     if (created.users.length) await db.from('ath_preset_folders').delete().in('created_by', created.users);
+    // Coach presets too (if the database has that table yet; if not, the delete just reports an error that we ignore).
+    if (created.users.length) await db.from('ath_group_presets').delete().in('created_by', created.users);
     // Sessions created by the "copy a day" test belong to the test admin; sweep anything it created.
     if (created.users.length) await db.from('ath_team_sessions').delete().in('created_by', created.users);
     if (created.users.length) await db.from('ath_users').delete().in('id', created.users);

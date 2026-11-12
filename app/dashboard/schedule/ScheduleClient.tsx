@@ -1,11 +1,11 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import { BookmarkPlus, CalendarPlus, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookmarkPlus, CalendarPlus, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, Field, Modal, PageHeader, Spinner } from '@/components/ui';
 import { PlanEditor, cleanPlan, newBlock, normalizePlan, planProblem } from '@/components/PlanEditor';
-import { GroupsEditor } from '@/components/GroupsEditor';
+import { CoachesOnSiteModal } from '@/components/CoachesOnSiteModal';
 import { SessionCard } from '@/components/SessionCard';
 import { PresetsPanel } from '@/components/PresetsPanel';
 import { SavePresetModal } from '@/components/PresetModals';
@@ -160,6 +160,7 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
   const [copying, setCopying] = useState(false);
   const presets = usePresets();
   const [saveFrom, setSaveFrom] = useState<TeamSession | null>(null);
+  const [coachesFor, setCoachesFor] = useState<TeamSession | null>(null);
 
   const weekStart = startOfWeekYmd(date);
   const { from, to } = rangeFor(view, date);
@@ -210,9 +211,6 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
     if (!isYmd(editor.date)) return void toast.error('Choose a valid date.');
     const problem = planProblem(plan);
     if (problem) return void toast.error(problem);
-    const groups = editor.groups.map(g => ({ ...g, name: g.name.trim() }));
-    if (groups.some(g => !g.name)) return void toast.error('Give each group a name, or remove it.');
-    if (new Set(groups.map(g => g.name.toLowerCase())).size !== groups.length) return void toast.error('Give each group a different name.');
 
     setSaving(true);
     try {
@@ -223,7 +221,9 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
         title: editor.title.trim(),
         notes: editor.notes.trim(),
         plan,
-        groups,
+        // Coaches and groups are changed with the Coaches on Site button, not here. Editing a workout leaves them exactly as
+        // they are (so it cannot undo someone else's change); a new workout (a duplicate keeps its groups) starts with them.
+        ...(editor.id ? {} : { groups: editor.groups }),
       };
       if (editor.id) await apiFetch(`/api/sessions/${editor.id}`, { method: 'PUT', body });
       else await apiFetch('/api/sessions', { body });
@@ -407,6 +407,9 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
                   <button className="btn btn-ghost btn-sm" onClick={() => setSaveFrom(s)} aria-label="Save as preset" title="Save as a preset you can reuse on other days" data-testid="save-as-preset">
                     <BookmarkPlus size={14} /> Preset
                   </button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setCoachesFor(s)} title="Choose the coaches in charge of each group" data-testid="coaches-on-site">
+                    <Users size={14} /> Coaches on Site
+                  </button>
                   <button className="btn btn-ghost btn-sm" onClick={() => setEditor(fromSession(s, true))} aria-label="Duplicate" title="Duplicate">
                     <Copy size={14} />
                   </button>
@@ -423,6 +426,8 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
       </div>
 
       {saveFrom ? <SavePresetModal key={saveFrom.id} session={saveFrom} folders={presets.folders} onClose={() => setSaveFrom(null)} onSaved={() => void presets.reload()} /> : null}
+
+      {coachesFor ? <CoachesOnSiteModal key={coachesFor.id} session={coachesFor} coaches={coaches} onClose={() => setCoachesFor(null)} onSaved={() => void reload()} /> : null}
 
       <Modal open={editor !== null} title={editor?.id ? 'Edit workout' : 'New workout'} onClose={() => !saving && setEditor(null)} wide>
         {editor ? (
@@ -456,7 +461,9 @@ export function ScheduleClient({ today, initialSessions, tvs, people }: { today:
               <textarea className="input min-h-[4.5rem]" value={editor.notes} maxLength={2000} onChange={e => set({ notes: e.target.value })} />
             </Field>
 
-            <GroupsEditor value={editor.groups} onChange={groups => set({ groups })} coaches={coaches} />
+            <p className="text-sm text-ink-3" data-testid="coaches-hint">
+              Coaches and groups are set with the <strong className="text-ink-2">Coaches on Site</strong> button on the workout, once it is saved.
+            </p>
 
             <PlanEditor value={editor.plan} onChange={plan => set({ plan })} />
 

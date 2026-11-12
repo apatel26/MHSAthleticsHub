@@ -121,12 +121,22 @@ function lacksGroupsColumn(error: { code?: string; message?: string } | null): b
   return !!error && (error.code === 'PGRST204' || error.code === '42703') && (error.message ?? '').includes('groups_enc');
 }
 
-function withoutGroups<T extends { groups_enc?: unknown }>(cols: T): Omit<T, 'groups_enc'> {
+function withoutGroups(cols: Record<string, unknown>): Record<string, unknown> {
   const rest = { ...cols };
   delete rest.groups_enc;
   console.error('[sessions] the database has no groups_enc column yet: saving without groups. Run supabase/schema.sql.');
   return rest;
 }
+
+/** The columns for saving a workout while leaving its groups exactly as they are stored. */
+function columnsKeepingGroups(input: Omit<SessionInput, 'groups'>): Record<string, unknown> {
+  const { groups_enc, ...rest } = toColumns({ ...input, groups: [] });
+  void groups_enc; // deliberately not written: the stored groups stay as they are
+  return rest;
+}
+
+/** Editing a workout: `groups` left out means "keep the groups it has" (they are changed with Coaches on Site). */
+export type SessionUpdate = Omit<SessionInput, 'groups'> & { groups?: SessionGroup[] };
 
 export async function createSession(input: SessionInput, userId: string): Promise<TeamSession> {
   const cols = toColumns(input);
@@ -135,11 +145,28 @@ export async function createSession(input: SessionInput, userId: string): Promis
   return toSession(must(res, 'create session') as Row);
 }
 
-export async function updateSession(id: string, input: SessionInput): Promise<TeamSession> {
-  const cols = toColumns(input);
+export async function updateSession(id: string, input: SessionUpdate): Promise<TeamSession> {
+  const { groups, ...rest } = input;
+  const cols: Record<string, unknown> = groups === undefined ? columnsKeepingGroups(rest) : toColumns({ ...rest, groups });
   let res = await db().from('ath_team_sessions').update(cols).eq('id', id).select(SELECT).maybeSingle();
   if (lacksGroupsColumn(res.error)) res = await db().from('ath_team_sessions').update(withoutGroups(cols)).eq('id', id).select(SELECT).maybeSingle();
   const row = must(res, 'update session') as Row | null;
+  if (!row) throw new ApiError(404, 'Session not found');
+  return toSession(row);
+}
+
+/**
+ * Replaces only the groups of a workout (the "Coaches on Site" button). Saving a whole workout quietly saves without groups
+ * on a database that has no groups column yet; here the groups are the whole point, so that case is a clear error instead.
+ */
+export async function setSessionGroups(id: string, groups: SessionGroup[]): Promise<TeamSession> {
+  const cols = { groups_enc: groups.length ? encryptJson(groups, AAD.groups) : null };
+  const res = await db().from('ath_team_sessions').update(cols).eq('id', id).select(SELECT).maybeSingle();
+  if (lacksGroupsColumn(res.error)) {
+    console.error('[sessions] the database has no groups_enc column yet. Run supabase/schema.sql.');
+    throw new ApiError(503, 'Coaches on Site needs a database update first. Run supabase/schema.sql in Supabase, then reload this page.', 'GROUPS_NOT_READY');
+  }
+  const row = must(res, 'set session groups') as Row | null;
   if (!row) throw new ApiError(404, 'Session not found');
   return toSession(row);
 }

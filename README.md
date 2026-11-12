@@ -14,7 +14,8 @@ Weight room timers, daily workouts and schedules for the MHS athletics departmen
 - **Groups and coaches:** a workout can be split into named groups (Group A, Group B...) with one or several coaches in
   charge of each. A **Switch groups** button on the phone Remote flashes the TV, sounds a loud alarm there, and sends an
   urgent notification to the coaches of that workout's groups, and to nobody else. A **1 minute warning** button above it
-  sends those same coaches a heads-up first, without touching the TV. See "Groups and Switch groups".
+  sends those same coaches a heads-up first, without touching the TV. Coaches are chosen with **Coaches on Site** on the
+  Schedule page, where saved coach presets fill them in for you. See "Groups and Switch groups".
 - **Notifications, your choice** (email through Resend, push through OneSignal): every person chooses, for each kind of
   message, push, email, both or neither (Settings, Notifications). Workout changes, the morning schedule, being put in a
   group, the urgent switch alert, TVs, people, quotes and password notices are all on the list. See "Notifications".
@@ -36,6 +37,7 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Push transport (OneSignal) | `lib/push.ts`, `app/api/push/test/route.ts`, `components/push.ts`, `components/PushCard.tsx`, `public/OneSignalSDKWorker.js` |
 | Notification choices screen | `components/NotificationsCard.tsx`, `app/api/me/notifications/route.ts`, `app/api/me/test-email/route.ts` |
 | Groups, Switch groups, 1 minute warning | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts`, `app/api/tvs/[id]/switch-warning/route.ts` |
+| Coaches on Site and coach presets | `components/CoachesOnSiteModal.tsx`, `components/useGroupPresets.ts`, `lib/group-preset-model.ts`, `lib/group-presets.ts`, `app/api/group-presets/`, `app/api/sessions/[id]/groups/route.ts` |
 | Schedule month view | `lib/calendar.ts` (month grid and labels), `app/dashboard/schedule/ScheduleClient.tsx` |
 | Workout presets and folders (and their order) | `lib/preset-model.ts` (the rules, shared with the browser), `lib/presets.ts` (encrypted storage), `app/api/presets/*`, `app/api/preset-folders/*`, `components/PresetsPanel.tsx`, `components/PresetModals.tsx`, `components/usePresets.ts` |
 | TV updates itself after a release | `next.config.mjs` (build id and header), `lib/build-id.ts`, `lib/build-watch.ts` (the rules), `components/useAutoUpdate.ts`, `components/api.ts` (notes the id), `app/api/version/route.ts` |
@@ -205,9 +207,23 @@ seconds:
 
 ## Groups and Switch groups
 
-Optional. In **Schedule**, Add workout (or Edit) has a **Groups and coaches** section: add groups (Group A, Group B...) and
-tap the coaches in charge of each. Several coaches can share a group, and one coach can be in several groups. Groups are
-kept when you copy a day or duplicate a workout, and are stored encrypted. The TV is never told which coach is in which group.
+Optional. In **Schedule**, every workout card has a **Coaches on Site** button (next to **Preset**). It opens a window with the
+groups on the right: add groups (Group A, Group B...), name them and tap the coaches in charge of each, then press **Save
+changes**. That is all it takes: **no preset is needed**. Several coaches can share a group, and one coach can be in several
+groups. Groups are kept when you copy a day or duplicate a workout, and are stored encrypted. The TV is never told which coach
+is in which group.
+
+- **Coach presets** (the list on the left of Coaches on Site): press **Save as preset**, give the set of groups and coaches a
+  name, and it is kept for every workout (shared by everyone who signs in). **Apply** on a preset fills the groups in; nothing
+  is kept on the workout until you press **Save changes**, and a coach who is no longer active is left out (it tells you).
+  Typing the name of an existing preset offers **Replace preset**; the trash can deletes one (workouts that used it keep
+  their coaches). Making a preset never saves the workout. Names are unique (capitals and extra spaces do not count), up to 50
+  presets. They are encrypted in the table `ath_group_presets`, which needs the "Round 8" block of `supabase/schema.sql` run on
+  each database first; until then the left side says so plainly and everything else (choosing coaches, Save changes) still works.
+- **Editing a workout never touches its coaches.** The Add/Edit workout form has no groups in it any more; saving a new title
+  or exercises leaves who is in charge exactly as it is (so it cannot undo someone else's change). Coaches on Site saves only
+  the groups, with its own call (`PUT /api/sessions/:id/groups`); coaches newly put in charge are told, and nobody gets a
+  "workout updated" message for it. A duplicate still starts with the original's groups.
 
 - **Switch groups** (a big button on the phone **Remote** while a workout runs): the TV flashes SWITCH GROUPS and sounds a loud
   three-part alarm, and an **urgent** notification (top priority, and it expires after 2 minutes so an old one never arrives

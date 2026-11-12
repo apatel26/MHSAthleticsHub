@@ -62,6 +62,24 @@ export const sessionInputSchema = z
   })
   .strict();
 
+/**
+ * Editing a workout. `groups` is optional here, and leaving it out keeps the groups the workout already has: they are
+ * changed with the "Coaches on Site" button, so saving a new title can never wipe (or roll back) who is in charge.
+ */
+export const sessionUpdateSchema = z.object({ ...sessionInputSchema.shape, groups: groupsSchema.optional() }).strict();
+
+/** "Coaches on Site" on a workout: replaces just its groups (an empty list takes them all off). */
+export const groupsUpdateSchema = z.object({ groups: groupsSchema }).strict();
+
+// Coach presets: a named set of groups and the coaches in charge of each, saved for reuse (see lib/group-presets.ts).
+const groupPresetName = z.string().trim().min(1, 'Enter a name for the preset').max(60);
+const groupPresetGroups = groupsSchema.refine(gs => gs.length >= 1, 'Add at least one group to save a preset');
+export const groupPresetCreateSchema = z.object({ name: groupPresetName, groups: groupPresetGroups }).strict();
+export const groupPresetUpdateSchema = z
+  .object({ name: groupPresetName.optional(), groups: groupPresetGroups.optional() })
+  .strict()
+  .refine(v => v.name !== undefined || v.groups !== undefined, 'Nothing to change');
+
 // Workout presets (see lib/presets.ts). A preset is always made from a saved workout, which the server reads itself,
 // so the plan inside it can never be forged or oversized by the request.
 export const folderInputSchema = z.object({ name: z.string().trim().min(1, 'Enter a folder name').max(40) }).strict();

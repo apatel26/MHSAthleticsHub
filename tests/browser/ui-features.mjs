@@ -261,16 +261,45 @@ try {
     ok('the block took its kind from its label (no dropdown)', /"label":"Station 1"/.test(flat));
   });
 
-  // ── 3b. Groups and coaches in the workout editor ───────────────────────────
-  await section(page, '3b. Workout editor: groups and the coaches in charge of them', async () => {
+  // ── 3b. Coaches on Site: groups, the coaches in charge of them, and coach presets ──────────────────────────
+  await section(page, '3b. Coaches on Site: groups, coaches and coach presets', async () => {
     await page.goto(`${BASE}/dashboard/schedule`);
     await settle(page);
     await page.getByRole('button', { name: /Add workout/ }).first().click();
     let dlg = page.getByRole('dialog');
     await dlg.getByLabel('Team').pressSequentially(`PW Groups ${stamp}`, { delay: 8 });
     await dlg.getByLabel('Title').pressSequentially('Circuit', { delay: 8 });
-    let ge = dlg.getByTestId('groups-editor');
-    ok('the editor has an optional "Groups and coaches" section, with no groups to start', (await ge.isVisible()) && /optional/i.test(await ge.innerText()) && (await ge.getByTestId('group-row').count()) === 0);
+    ok('the workout form no longer has the groups editor (it moved to Coaches on Site)', (await dlg.getByTestId('groups-editor').count()) === 0 && (await dlg.getByRole('heading', { name: 'Groups and coaches' }).count()) === 0);
+    ok('...and says where the coaches are set instead', /Coaches on Site/.test(await dlg.getByTestId('coaches-hint').innerText()));
+    await dlg.getByRole('button', { name: 'Add workout' }).last().click();
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+
+    const card = page.locator('article', { hasText: `PW Groups ${stamp}` });
+    await card.waitFor({ timeout: 8000 });
+    const cosBtn = card.getByTestId('coaches-on-site');
+    const presetBtn = card.getByTestId('save-as-preset');
+    ok('the workout card has a Coaches on Site button', (await cosBtn.isVisible()) && /Coaches on Site/.test(await cosBtn.innerText()));
+    const cb = await cosBtn.boundingBox();
+    const pb = await presetBtn.boundingBox();
+    ok('...right next to the Preset button, on the same row', !!cb && !!pb && cb.x > pb.x && cb.x - (pb.x + pb.width) < 40 && Math.abs(cb.y - pb.y) < 6, JSON.stringify({ cb, pb }));
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-card-coaches-button.png` });
+
+    // Open it: groups on the right, coach presets on the left.
+    await cosBtn.click();
+    dlg = page.getByRole('dialog', { name: 'Coaches on Site' });
+    await dlg.waitFor({ timeout: 8000 });
+    const ge = dlg.getByTestId('groups-editor');
+    const side = dlg.getByTestId('group-presets');
+    ok('Coaches on Site opens with the groups editor, empty to start', (await ge.isVisible()) && (await ge.getByTestId('group-row').count()) === 0);
+    ok('...and a "Coach presets" list on the left', (await side.isVisible()) && /coach presets/i.test(await side.innerText())); // the heading is drawn in capitals
+    const gb = await ge.boundingBox();
+    const sb = await side.boundingBox();
+    ok('...the presets sit to the left of the groups', !!gb && !!sb && sb.x + sb.width <= gb.x + 2, JSON.stringify({ sb, gb }));
+    await side.locator('[data-testid="group-presets-empty"], [data-testid="group-preset"], [data-testid="group-presets-not-ready"]').first().waitFor({ timeout: 8000 });
+    const presetsReady = (await api(ctx, 'GET', '/api/group-presets')).status === 200;
+    const presetCount = async () => ((await api(ctx, 'GET', '/api/group-presets')).json?.presets ?? []).length;
+
+    // Choose coaches and name the groups, exactly as before.
     await ge.getByRole('button', { name: /Add a group/ }).click();
     await ge.getByRole('button', { name: /Add a group/ }).click();
     ok('new groups are named Group A, Group B', (await ge.getByLabel('Name of group 1').inputValue()) === 'Group A' && (await ge.getByLabel('Name of group 2').inputValue()) === 'Group B');
@@ -287,37 +316,237 @@ try {
     await chip1.click();
     await rows.nth(1).getByRole('button', { name: 'UI Tester' }).click();
     ok('picking a coach marks them in charge; one coach can look after several groups', (await chip1.getAttribute('aria-pressed')) === 'true' && (await rows.nth(1).getByRole('button', { name: 'UI Tester' }).getAttribute('aria-pressed')) === 'true' && /1 coach in charge/.test(await rows.nth(0).innerText()));
-    await page.screenshot({ path: `${SHOTS}${ENGINE}-editor-groups.png` });
-    await dlg.getByRole('button', { name: 'Add workout' }).last().click();
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-coaches-on-site.png` });
+
+    // Save changes keeps them on the workout, and does NOT make a preset.
+    const before = presetsReady ? await presetCount() : 0;
+    await dlg.getByTestId('coaches-save').click();
     await dlg.waitFor({ state: 'hidden', timeout: 10000 });
-    const gl = await api(ctx, 'GET', `/api/sessions?date=${TODAY}`);
-    const gw = gl.json?.sessions?.find(s => s.team === `PW Groups ${stamp}`);
-    ok('the workout is saved with both groups and their coach', JSON.stringify(gw?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Squat rack', [created.userId]], ['Group B', [created.userId]]]), JSON.stringify(gw?.groups));
+    const groupsOf = async team => (await api(ctx, 'GET', `/api/sessions?date=${TODAY}`)).json?.sessions?.find(s => s.team === team);
+    const gw = await groupsOf(`PW Groups ${stamp}`);
+    ok('Save changes puts both groups and their coach on the workout', JSON.stringify(gw?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Squat rack', [created.userId]], ['Group B', [created.userId]]]), JSON.stringify(gw?.groups));
+    ok('...without making a preset (you never need one)', !presetsReady || (await presetCount()) === before);
     await page.getByTestId('session-groups').first().waitFor({ timeout: 8000 });
     ok('the workout card shows each group and who is in charge', /Squat rack: UI Tester/.test(await page.getByTestId('session-groups').first().innerText()));
 
-    // Edit it again: groups load back, one can be removed.
-    const card = page.locator('article', { hasText: `PW Groups ${stamp}` });
+    // Editing the workout itself no longer touches the coaches.
     await card.getByRole('button', { name: 'Edit' }).click();
-    dlg = page.getByRole('dialog');
-    ge = dlg.getByTestId('groups-editor');
-    ok('editing the workout shows its groups again', (await ge.getByTestId('group-row').count()) === 2 && (await ge.getByLabel('Name of group 1').inputValue()) === 'Squat rack');
-    await ge.getByRole('button', { name: /Remove Group B/ }).click();
-    ok('a group can be removed', (await ge.getByTestId('group-row').count()) === 1);
-    // two groups with the same name are refused with a clear message
-    await ge.getByRole('button', { name: /Add a group/ }).click();
-    const g2 = ge.getByLabel('Name of group 2');
+    dlg = page.getByRole('dialog', { name: 'Edit workout' });
+    await dlg.waitFor({ timeout: 8000 });
+    ok('the Edit form has no coaches or groups in it', (await dlg.getByTestId('groups-editor').count()) === 0);
+    const titleBox = dlg.getByLabel('Title');
+    await titleBox.click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await titleBox.pressSequentially('Circuit v2', { delay: 8 });
+    await dlg.getByRole('button', { name: 'Save changes' }).click();
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+    const edited = await groupsOf(`PW Groups ${stamp}`);
+    ok('saving a new title leaves the groups and coaches exactly as they were', edited?.title === 'Circuit v2' && JSON.stringify(edited?.groups) === JSON.stringify(gw?.groups), JSON.stringify(edited));
+
+    // Reopen: the saved groups load back; a duplicate name is refused; a group can be removed.
+    await cosBtn.click();
+    dlg = page.getByRole('dialog', { name: 'Coaches on Site' });
+    await dlg.waitFor({ timeout: 8000 });
+    const ge2 = dlg.getByTestId('groups-editor');
+    ok('reopening shows the saved groups again', (await ge2.getByTestId('group-row').count()) === 2 && (await ge2.getByLabel('Name of group 1').inputValue()) === 'Squat rack');
+    await ge2.getByRole('button', { name: /Remove Group B/ }).click();
+    ok('a group can be removed', (await ge2.getByTestId('group-row').count()) === 1);
+    await ge2.getByRole('button', { name: /Add a group/ }).click();
+    const g2 = ge2.getByLabel('Name of group 2');
     await g2.click();
     await page.keyboard.press('ControlOrMeta+a');
     await g2.pressSequentially('squat rack', { delay: 8 });
-    await dlg.getByRole('button', { name: 'Save changes' }).click();
+    await dlg.getByTestId('coaches-save').click();
     await page.getByText(/different name/i).first().waitFor({ timeout: 6000 });
-    ok('two groups with the same name are refused with a clear message (the dialog stays open)', await dlg.isVisible());
-    await ge.getByTestId('group-row').nth(1).getByRole('button', { name: /^Remove/ }).click(); // take out the duplicate
-    await dlg.getByRole('button', { name: 'Save changes' }).click();
+    ok('two groups with the same name are refused with a clear message (the window stays open)', await dlg.isVisible());
+    await ge2.getByTestId('group-row').nth(1).getByRole('button', { name: /^Remove/ }).click(); // take out the duplicate
+
+    if (!presetsReady) {
+      ok('without the coach preset table the left side says it needs a database update, and nothing breaks', await dlg.getByTestId('group-presets-not-ready').isVisible());
+      ok('...Save as preset is switched off, while Save changes still works', await dlg.getByTestId('open-save-group-preset').isDisabled());
+      await dlg.getByTestId('coaches-save').click();
+      await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+      const only = await groupsOf(`PW Groups ${stamp}`);
+      ok('after removing the extra group the workout keeps just the first', JSON.stringify(only?.groups?.map(g => g.name)) === JSON.stringify(['Squat rack']));
+      return;
+    }
+
+    // ── Coach presets ──
+    const staff = `PW Staff ${stamp}`;
+    await dlg.getByTestId('open-save-group-preset').click();
+    await dlg.getByTestId('group-preset-name').pressSequentially(staff, { delay: 8 });
+    ok('Save as preset asks for a name, and says the workout itself is saved with Save changes', /saved with Save changes/i.test(await dlg.getByTestId('group-preset-form').innerText()));
+    await dlg.getByTestId('group-preset-save').click();
+    const mine = dlg.getByTestId('group-preset').filter({ hasText: staff });
+    await mine.waitFor({ timeout: 8000 });
+    ok('the new preset appears on the left, with how many groups and coaches it holds', /1 group · 1 coach/.test(await mine.innerText()), await mine.innerText());
+    const stored = ((await api(ctx, 'GET', '/api/group-presets')).json?.presets ?? []).find(p => p.name === staff);
+    ok('...and is saved for everyone (name, group and coach)', JSON.stringify(stored?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Squat rack', [created.userId]]]), JSON.stringify(stored));
+    const stillSaved = await groupsOf(`PW Groups ${stamp}`);
+    ok('making a preset did not change the workout (it still has the groups it was saved with)', stillSaved?.groups?.length === 2, JSON.stringify(stillSaved?.groups));
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-coach-presets.png` });
+    await dlg.getByRole('button', { name: 'Cancel' }).last().click();
     await dlg.waitFor({ state: 'hidden', timeout: 10000 });
-    const gl2 = await api(ctx, 'GET', `/api/sessions?date=${TODAY}`);
-    ok('after removing it the workout keeps just the first group', JSON.stringify(gl2.json?.sessions?.find(s => s.team === `PW Groups ${stamp}`)?.groups?.map(g => g.name)) === JSON.stringify(['Squat rack']));
+
+    // Apply it to a different workout, then save.
+    const made = await api(ctx, 'POST', '/api/sessions', {
+      date: TODAY,
+      startTime: '16:30',
+      team: `PW Groups B ${stamp}`,
+      title: 'Second circuit',
+      notes: '',
+      plan: [{ type: 'block', id: 'gb1', label: 'Squat', kind: 'work', seconds: 30 }],
+    });
+    ok('a second workout (no coaches yet) was created', made.status === 200, JSON.stringify(made.json));
+    await page.reload();
+    await settle(page);
+    const card2 = page.locator('article', { hasText: `PW Groups B ${stamp}` });
+    await card2.getByTestId('coaches-on-site').click();
+    dlg = page.getByRole('dialog', { name: 'Coaches on Site' });
+    await dlg.waitFor({ timeout: 8000 });
+    ok('the second workout starts with no groups', (await dlg.getByTestId('group-row').count()) === 0);
+    const mine2 = dlg.getByTestId('group-preset').filter({ hasText: staff });
+    await mine2.waitFor({ timeout: 8000 });
+    await mine2.getByTestId('group-preset-apply').click();
+    ok('Apply fills in the groups and coaches from the preset', (await dlg.getByTestId('group-row').count()) === 1 && (await dlg.getByLabel('Name of group 1').inputValue()) === 'Squat rack' && (await dlg.getByTestId('group-row').nth(0).getByRole('button', { name: 'UI Tester' }).getAttribute('aria-pressed')) === 'true');
+    ok('...but nothing is kept on the workout until Save changes', ((await groupsOf(`PW Groups B ${stamp}`))?.groups ?? []).length === 0);
+    await dlg.getByTestId('coaches-save').click();
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+    const applied = await groupsOf(`PW Groups B ${stamp}`);
+    ok('Save changes then keeps them on the workout', JSON.stringify(applied?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Squat rack', [created.userId]]]), JSON.stringify(applied?.groups));
+    ok('...with its own group ids (not shared with the other workout)', !!applied?.groups?.[0]?.id && applied.groups[0].id !== gw?.groups?.[0]?.id);
+
+    // Replace a preset by saving under the same name, then delete it.
+    await card2.getByTestId('coaches-on-site').click();
+    dlg = page.getByRole('dialog', { name: 'Coaches on Site' });
+    await dlg.waitFor({ timeout: 8000 });
+    await dlg.getByRole('button', { name: /Add a group/ }).click();
+    await dlg.getByTestId('open-save-group-preset').click();
+    await dlg.getByTestId('group-preset-name').pressSequentially(staff.toLowerCase(), { delay: 8 });
+    ok('typing the name of an existing preset offers to replace it', /Replace preset/.test(await dlg.getByTestId('group-preset-save').innerText()) && /already a preset/i.test(await dlg.getByTestId('group-preset-form').innerText()));
+    page.once('dialog', d => void d.accept());
+    await dlg.getByTestId('group-preset-save').click();
+    await dlg.getByTestId('group-preset').filter({ hasText: /2 groups/ }).first().waitFor({ timeout: 8000 });
+    ok('...and the preset now holds both groups (still one preset, same name)', ((await api(ctx, 'GET', '/api/group-presets')).json?.presets ?? []).filter(p => p.name === staff).length === 1);
+    page.once('dialog', d => void d.accept());
+    await dlg.getByRole('button', { name: `Delete ${staff}` }).click();
+    await mine2.waitFor({ state: 'detached', timeout: 8000 });
+    ok('a preset can be deleted from the list', !((await api(ctx, 'GET', '/api/group-presets')).json?.presets ?? []).some(p => p.name === staff));
+    const stays = await groupsOf(`PW Groups B ${stamp}`);
+    ok('...and workouts that used it keep their coaches', stays?.groups?.length === 1, JSON.stringify(stays?.groups));
+    await dlg.getByRole('button', { name: 'Cancel' }).last().click();
+    await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+  });
+
+  // ── 3b2. The coach presets screen, with the preset list faked ──────────────────────────────────────────
+  // The real list needs the ath_group_presets table. Faking just those few answers lets the whole left side (list, Apply,
+  // Save as preset, Replace, Delete) be checked in the browser whether or not this database has the table yet.
+  await section(page, '3b2. Coach presets screen (the preset list is faked here)', async () => {
+    const team = `PW Fake ${stamp}`;
+    const me = created.userId;
+    const ghost = '99999999-9999-4999-8999-999999999999'; // a coach who is no longer active
+    const made = await api(ctx, 'POST', '/api/sessions', { date: TODAY, startTime: '17:30', team, title: 'Fake presets', notes: '', plan: [{ type: 'block', id: 'fk1', label: 'Squat', kind: 'work', seconds: 30 }] });
+    ok('a workout for the coach preset screen was created', made.status === 200, JSON.stringify(made.json));
+
+    let fake = [
+      { id: 'f1', name: 'Varsity football staff', groups: [{ id: 'x1', name: 'Linemen', coachIds: [me] }, { id: 'x2', name: 'Backs', coachIds: [me, ghost] }], createdAt: '', updatedAt: '' },
+      { id: 'f2', name: 'Baseball', groups: [{ id: 'x3', name: 'Infield', coachIds: [me] }], createdAt: '', updatedAt: '' },
+    ];
+    const calls = [];
+    await page.route('**/api/group-presets**', async route => {
+      const req = route.request();
+      const method = req.method();
+      const path = new URL(req.url()).pathname;
+      const body = method === 'POST' || method === 'PATCH' ? req.postDataJSON() : null;
+      calls.push({ method, path, body });
+      const json = (status, data) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+      const id = path.split('/').pop();
+      if (method === 'GET') return json(200, { presets: [...fake].sort((a, b) => a.name.localeCompare(b.name)) });
+      if (method === 'POST') {
+        const p = { id: `f${fake.length + 10}`, name: body.name, groups: body.groups, createdAt: '', updatedAt: '' };
+        fake.push(p);
+        return json(200, { preset: p });
+      }
+      if (method === 'PATCH') {
+        const p = fake.find(x => x.id === id);
+        if (body.groups) p.groups = body.groups;
+        if (body.name) p.name = body.name;
+        return json(200, { preset: p });
+      }
+      if (method === 'DELETE') {
+        fake = fake.filter(x => x.id !== id);
+        return json(200, { ok: true });
+      }
+      return route.continue();
+    });
+    try {
+      await page.goto(`${BASE}/dashboard/schedule`);
+      await settle(page);
+      const card = page.locator('article', { hasText: team });
+      await card.getByTestId('coaches-on-site').click();
+      let dlg = page.getByRole('dialog', { name: 'Coaches on Site' });
+      const items = dlg.getByTestId('group-preset');
+      await items.nth(1).waitFor({ timeout: 8000 });
+      const names = await dlg.getByTestId('group-preset-name-text').allTextContents();
+      ok('the left side lists every coach preset, A to Z', JSON.stringify(names) === JSON.stringify(['Baseball', 'Varsity football staff']), JSON.stringify(names));
+      ok('...each with how many groups and coaches it holds', /1 group · 1 coach/.test(await items.nth(0).innerText()) && /2 groups · 2 coaches/.test(await items.nth(1).innerText()));
+      await page.screenshot({ path: `${SHOTS}${ENGINE}-coach-presets-list.png` });
+
+      // Apply: fills the groups in, leaves out a coach who is no longer active, and saves nothing yet.
+      await dlg.getByRole('button', { name: 'Apply Varsity football staff' }).click();
+      const rows = dlg.getByTestId('group-row');
+      ok('Apply fills in the groups from the preset', (await rows.count()) === 2 && (await dlg.getByLabel('Name of group 1').inputValue()) === 'Linemen' && (await dlg.getByLabel('Name of group 2').inputValue()) === 'Backs');
+      ok('...with the coach already marked in charge', (await rows.nth(1).getByRole('button', { name: 'UI Tester' }).getAttribute('aria-pressed')) === 'true');
+      await page.getByText(/no longer active/i).first().waitFor({ timeout: 6000 });
+      ok('...and tells you a coach who is no longer active was left out (no "Former coach" left behind)', (await dlg.getByText('Former coach').count()) === 0);
+      await page.getByText(/Press Save changes/).first().waitFor({ timeout: 6000 });
+      const afterApply = (await api(ctx, 'GET', `/api/sessions?date=${TODAY}`)).json?.sessions?.find(s => s.team === team);
+      ok('...but nothing is on the workout until Save changes', (afterApply?.groups ?? []).length === 0);
+      await dlg.getByTestId('coaches-save').click();
+      await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+      const saved = (await api(ctx, 'GET', `/api/sessions?date=${TODAY}`)).json?.sessions?.find(s => s.team === team);
+      ok('Save changes keeps them, with new ids and only the active coach', JSON.stringify(saved?.groups?.map(g => [g.name, g.coachIds])) === JSON.stringify([['Linemen', [me]], ['Backs', [me]]]) && saved.groups.every(g => !['x1', 'x2'].includes(g.id)), JSON.stringify(saved?.groups));
+      ok('...and applying a preset never changed the preset itself', fake.find(p => p.id === 'f1').groups[1].coachIds.length === 2 && !calls.some(c => c.method === 'PATCH'));
+
+      // Save as preset: a new name makes a new preset, and never saves the workout.
+      await card.getByTestId('coaches-on-site').click();
+      dlg = page.getByRole('dialog', { name: 'Coaches on Site' });
+      await dlg.getByTestId('group-preset').first().waitFor({ timeout: 8000 });
+      await dlg.getByRole('button', { name: /Remove Backs/ }).click(); // a change that is NOT saved on the workout
+      await dlg.getByTestId('open-save-group-preset').click();
+      await dlg.getByTestId('group-preset-name').pressSequentially('Staff copy', { delay: 8 });
+      ok('a new name offers "Save preset"', /^\s*Save preset\s*$/.test(await dlg.getByTestId('group-preset-save').innerText()));
+      await dlg.getByTestId('group-preset-save').click();
+      await dlg.getByTestId('group-preset').filter({ hasText: 'Staff copy' }).waitFor({ timeout: 8000 });
+      const post = calls.find(c => c.method === 'POST');
+      ok('Save as preset sends the name and the groups, and the new preset appears on the left', post?.body?.name === 'Staff copy' && post.body.groups.length === 1 && post.body.groups[0].name === 'Linemen', JSON.stringify(post));
+      const still = (await api(ctx, 'GET', `/api/sessions?date=${TODAY}`)).json?.sessions?.find(s => s.team === team);
+      ok('...and the workout itself was not changed by it (it still has both groups)', still?.groups?.length === 2, JSON.stringify(still?.groups));
+      ok('...the save box closes afterwards', (await dlg.getByTestId('group-preset-form').count()) === 0);
+
+      // Replace: the same name (any capitals) replaces that preset's groups after you confirm.
+      await dlg.getByTestId('open-save-group-preset').click();
+      await dlg.getByTestId('group-preset-name').pressSequentially('baseball', { delay: 8 });
+      ok('typing the name of an existing preset switches the button to "Replace preset" and explains it', /Replace preset/.test(await dlg.getByTestId('group-preset-save').innerText()) && /already a preset called/i.test(await dlg.getByTestId('group-preset-form').innerText()));
+      page.once('dialog', d => void d.accept());
+      await dlg.getByTestId('group-preset-save').click();
+      await page.getByText('Preset replaced').first().waitFor({ timeout: 8000 });
+      const patch = calls.find(c => c.method === 'PATCH');
+      ok('Replace changes only that preset, sending just the groups', patch?.path.endsWith('/f2') && !('name' in patch.body) && patch.body.groups.length === 1, JSON.stringify(patch));
+      ok('...and it is still called Baseball', fake.find(p => p.id === 'f2').name === 'Baseball');
+
+      // Delete.
+      page.once('dialog', d => void d.accept());
+      await dlg.getByRole('button', { name: 'Delete Staff copy' }).click();
+      await dlg.getByTestId('group-preset').filter({ hasText: 'Staff copy' }).waitFor({ state: 'detached', timeout: 8000 });
+      ok('a preset can be deleted, and leaves the list', calls.some(c => c.method === 'DELETE' && c.path.endsWith('/f3')) || calls.some(c => c.method === 'DELETE'), JSON.stringify(calls.filter(c => c.method === 'DELETE')));
+      const keep = (await api(ctx, 'GET', `/api/sessions?date=${TODAY}`)).json?.sessions?.find(s => s.team === team);
+      ok('...and the workout keeps its coaches', keep?.groups?.length === 2);
+      await dlg.getByRole('button', { name: 'Cancel' }).last().click();
+      await dlg.waitFor({ state: 'hidden', timeout: 10000 });
+    } finally {
+      await page.unroute('**/api/group-presets**').catch(() => {});
+    }
   });
 
   // ── 3c. Schedule: month view and workout presets ───────────────────────────
@@ -1435,6 +1664,7 @@ try {
     if (created.tvs.length) await db.from('ath_tvs').delete().in('id', created.tvs);
     await db.from('ath_team_sessions').delete().eq('created_by', created.userId);
     await db.from('ath_presets').delete().eq('created_by', created.userId);
+    await db.from('ath_group_presets').delete().eq('created_by', created.userId); // coach presets (ignored if the table is not there yet)
     await db.from('ath_preset_folders').delete().eq('created_by', created.userId);
     if (created.messages.length) await db.from('ath_messages').delete().in('id', created.messages);
     await db.from('ath_users').delete().eq('id', created.userId);

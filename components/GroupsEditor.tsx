@@ -37,7 +37,7 @@ export function GroupsEditor({ value, onChange, coaches }: { value: SessionGroup
         <span className="chip">Optional</span>
       </div>
       <p className="mb-3 text-sm text-ink-2">
-        Split the workout into groups and choose the coach (or coaches) in charge of each. Only those coaches get the Switch groups alert from the Remote.
+        Split the workout into groups and choose the coach (or coaches) in charge of each. Only those coaches get the 1 minute warning and the Switch groups alert from the Remote.
       </p>
 
       <div className="space-y-3">

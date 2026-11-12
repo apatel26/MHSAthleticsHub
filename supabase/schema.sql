@@ -215,3 +215,20 @@ create trigger ath_presets_touch before update on ath_presets for each row execu
 alter table ath_preset_folders enable row level security;
 alter table ath_presets enable row level security;
 revoke all on ath_preset_folders, ath_presets from anon, authenticated;
+
+-- Round 8: coach presets for "Coaches on Site" (a named set of groups and the coaches in charge of each, reusable on any workout).
+-- The name and the groups are encrypted like everything else a person types. Safe to run again.
+create table if not exists ath_group_presets (
+  id uuid primary key default gen_random_uuid(),
+  name_enc text not null,
+  groups_enc text not null,
+  created_by uuid references ath_users (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+drop trigger if exists ath_group_presets_touch on ath_group_presets;
+create trigger ath_group_presets_touch before update on ath_group_presets for each row execute function ath_touch_updated_at();
+
+alter table ath_group_presets enable row level security;
+revoke all on ath_group_presets from anon, authenticated;
