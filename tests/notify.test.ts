@@ -361,6 +361,68 @@ describe('Switch groups', () => {
   });
 });
 
+describe('1 minute warning', () => {
+  const groups = [
+    { id: 'g1', name: 'Group A', coachIds: ['c1', 'c2'] },
+    { id: 'g2', name: 'Group B', coachIds: ['c2', 'c3'] },
+  ];
+  const session = { team: 'Football', groups };
+
+  it('goes to the same people as Switch groups: the coaches of this workout, nobody else', () => {
+    const targets = [person('c1'), person('c2'), person('c3'), person('bystander')];
+    const warning = planSwitch(session, targets, 'warning');
+    const now = planSwitch(session, targets, 'now');
+    expect(warning.assigned).toBe(3);
+    expect(warning.recipients).toBe(3);
+    expect(warning.batches.flatMap(b => b.ids).sort()).toEqual(['c1', 'c2', 'c3']);
+    expect(warning.batches.flatMap(b => b.ids).sort()).toEqual(now.batches.flatMap(b => b.ids).sort());
+  });
+
+  it('tells each coach about their own group(s), in the warning wording', () => {
+    const plan = planSwitch(session, [person('c1'), person('c2'), person('c3')], 'warning');
+    expect(plan.batches).toHaveLength(3); // A, A+B, B
+    const bodyFor = (id: string) => plan.batches.find(b => b.ids.includes(id))!.notice.body;
+    expect(bodyFor('c1')).toBe('Your group (Group A): get ready to switch stations in 1 minute.');
+    expect(bodyFor('c2')).toBe('Your groups (Group A, Group B): get ready to switch stations in 1 minute.');
+    expect(plan.batches.every(b => b.notice.urgent === true && b.notice.event === 'switchWarning')).toBe(true);
+  });
+
+  it('follows its own switch: a coach can keep one alert and turn the other off', () => {
+    const noWarning = (p: ResolvedPrefs) => void (p.events.switchWarning.push = false);
+    const noNow = (p: ResolvedPrefs) => void (p.events.switchGroups.push = false);
+    const targets = [person('c1', noWarning), person('c2', noNow), person('c3')];
+    const warning = planSwitch(session, targets, 'warning');
+    expect(warning.assigned).toBe(3);
+    expect(warning.recipients).toBe(2);
+    expect(warning.batches.flatMap(b => b.ids)).not.toContain('c1');
+    expect(warning.batches.flatMap(b => b.ids)).toContain('c2');
+    const now = planSwitch(session, targets, 'now');
+    expect(now.batches.flatMap(b => b.ids)).toContain('c1');
+    expect(now.batches.flatMap(b => b.ids)).not.toContain('c2');
+  });
+
+  it('leaves Switch groups alone: no argument still means "switch now"', () => {
+    const plan = planSwitch(session, [person('c1')]);
+    expect(plan.batches[0].notice).toMatchObject({ event: 'switchGroups', kind: 'switch-groups' });
+  });
+
+  it('has nobody to warn when the workout has no groups or coaches', () => {
+    expect(planSwitch({ team: 'Football', groups: [] }, [person('c1')], 'warning')).toMatchObject({ assigned: 0, recipients: 0, batches: [] });
+  });
+
+  it('sends urgent, top-priority, short-lived requests that the open page can tell apart from the switch alarm', async () => {
+    const plan = planSwitch(session, [person('c1'), person('c2'), person('c3')], 'warning');
+    expect(await sendSwitch(plan)).toBe('sent');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (let i = 0; i < 3; i++) {
+      const body = pushBody(i);
+      expect(body).toMatchObject({ priority: 10, ttl: 120, data: { kind: 'switch-warning' } });
+      expect(body.headings.en).toBe('1 MINUTE TO SWITCH · Football');
+      expect(body.web_push_topic).toBeUndefined();
+    }
+  });
+});
+
 describe('the morning schedule', () => {
   const session = (id: string, team: string, coachIds: string[] = []): TeamSession => ({
     id,

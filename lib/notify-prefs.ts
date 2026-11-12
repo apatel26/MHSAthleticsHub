@@ -11,6 +11,7 @@ export const EVENT_KEYS = [
   'morning',
   'groupAssigned',
   'switchGroups',
+  'switchWarning',
   'workoutStarted',
   'tvStatus',
   'peopleChanged',
@@ -41,6 +42,7 @@ export const EVENTS: EventDef[] = [
   { key: 'morning', section: 'Workouts', label: 'The morning schedule', hint: "Sent every morning with the day's workouts (only on days that have workouts).", channels: ['push', 'email'], defaults: { push: true, email: true }, scoped: true },
   // ── Groups ──
   { key: 'groupAssigned', section: 'Groups', label: "I'm put in charge of a group", hint: 'When someone adds you to a group on a workout.', channels: ['push', 'email'], defaults: { push: true, email: false } },
+  { key: 'switchWarning', section: 'Groups', label: '1-minute switch warning', hint: "Sent when a coach presses 1 minute warning on the Remote, only to the coaches of that workout's groups, so they can get their group ready.", channels: ['push'], defaults: { push: true, email: false } },
   { key: 'switchGroups', section: 'Groups', label: 'Switch groups alert', hint: "Urgent. Sent when a coach presses Switch groups on the Remote, only to the coaches of that workout's groups.", channels: ['push'], defaults: { push: true, email: false } },
   // ── TVs and timer ──
   { key: 'workoutStarted', section: 'TVs and timer', label: 'A workout is started on a TV', hint: 'Who started which workout, and on which TV.', channels: ['push', 'email'], defaults: { push: false, email: false } },
@@ -114,7 +116,7 @@ export function wants(prefs: ResolvedPrefs, key: EventKey, channel: Channel): bo
 export type Preset = 'everything' | 'essentials' | 'nothing';
 
 export function presetPrefs(preset: Preset, scope: Scope): ResolvedPrefs {
-  const essentials = new Set<EventKey>(['morning', 'groupAssigned', 'switchGroups', 'passwordChanged']);
+  const essentials = new Set<EventKey>(['morning', 'groupAssigned', 'switchWarning', 'switchGroups', 'passwordChanged']);
   const events = Object.fromEntries(
     EVENTS.map(e => {
       const on = preset === 'everything' ? true : preset === 'essentials' ? essentials.has(e.key) : false;

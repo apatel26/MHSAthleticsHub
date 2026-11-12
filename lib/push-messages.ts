@@ -160,6 +160,19 @@ export function switchGroupsMessage(team: string, groupNames: string[]): Notice 
   };
 }
 
+/** The "1 minute until you switch" heads-up for one coach, so they can get their group ready. Not the switch itself. */
+export function switchWarningMessage(team: string, groupNames: string[]): Notice {
+  const mine = groupNames.length === 0 ? '' : groupNames.length === 1 ? `Your group (${clip(groupNames[0], 30)}): ` : `Your groups (${groupNames.map(g => clip(g, 20)).join(', ')}): `;
+  return {
+    event: 'switchWarning',
+    urgent: true, // top priority and short-lived: a one minute warning is useless two minutes later
+    kind: 'switch-warning',
+    title: `1 MINUTE TO SWITCH · ${clip(team, 40)}`,
+    body: mine ? `${mine}get ready to switch stations in 1 minute.` : 'Get ready to switch stations in 1 minute.',
+    path: '/dashboard/control',
+  };
+}
+
 export function workoutStartedMessage(team: string, title: string, tvName: string, byName: string | null): Notice {
   return {
     event: 'workoutStarted',

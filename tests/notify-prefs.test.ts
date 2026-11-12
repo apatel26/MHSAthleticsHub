@@ -18,7 +18,7 @@ describe('the list of things people can choose to be told about', () => {
   });
 
   it("covers workouts, groups, TVs, people, quotes and the person's own password", () => {
-    for (const key of ['workoutAdded', 'workoutChanged', 'workoutRemoved', 'dayCopied', 'morning', 'groupAssigned', 'switchGroups', 'workoutStarted', 'tvStatus', 'peopleChanged', 'quotesChanged', 'passwordChanged'] as const) {
+    for (const key of ['workoutAdded', 'workoutChanged', 'workoutRemoved', 'dayCopied', 'morning', 'groupAssigned', 'switchGroups', 'switchWarning', 'workoutStarted', 'tvStatus', 'peopleChanged', 'quotesChanged', 'passwordChanged'] as const) {
       expect(EVENT_KEYS).toContain(key);
     }
   });
@@ -26,6 +26,16 @@ describe('the list of things people can choose to be told about', () => {
   it('makes the urgent switch alert push only, and on by default', () => {
     expect(eventDef('switchGroups').channels).toEqual(['push']);
     expect(defaultPrefs().events.switchGroups).toEqual({ push: true, email: false });
+  });
+
+  it('makes the 1-minute switch warning push only, on by default, and its own switch next to Switch groups', () => {
+    expect(eventDef('switchWarning').channels).toEqual(['push']);
+    expect(eventDef('switchWarning').section).toBe(eventDef('switchGroups').section);
+    expect(defaultPrefs().events.switchWarning).toEqual({ push: true, email: false });
+    const p = defaultPrefs();
+    p.events.switchWarning.push = false;
+    expect(wants(p, 'switchGroups', 'push')).toBe(true); // turning the warning off keeps the switch alarm
+    expect(resolvePrefs(overrides(p)).events.switchWarning).toEqual({ push: false, email: false });
   });
 
   it('keeps the chatty admin events off until someone asks for them, and the useful ones on', () => {
@@ -94,6 +104,7 @@ describe('one-tap presets', () => {
     const e = presetPrefs('essentials', 'all').events;
     expect(e.morning).toEqual({ push: true, email: true });
     expect(e.switchGroups).toEqual({ push: true, email: false });
+    expect(e.switchWarning).toEqual({ push: true, email: false });
     expect(e.groupAssigned).toEqual({ push: true, email: false });
     expect(e.passwordChanged).toEqual({ push: true, email: true });
     expect(e.workoutAdded).toEqual({ push: false, email: false });

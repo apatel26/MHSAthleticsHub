@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { ArrowLeftRight, Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, Volume2, VolumeX, WifiOff } from 'lucide-react';
+import { ArrowLeftRight, BellRing, Pause, Play, Plus, Minus, RotateCcw, SkipBack, SkipForward, Square, Volume2, VolumeX, WifiOff } from 'lucide-react';
 import { apiFetch, errorMessage } from '@/components/api';
 import { EmptyState, PageHeader, Spinner } from '@/components/ui';
 import type { TvOption } from '@/components/StartOnTv';
@@ -122,6 +122,7 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
   useTick(250);
   const [busy, setBusy] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [warning, setWarning] = useState(false);
 
   const state = feed.state;
   const idle = state.status === 'idle';
@@ -159,6 +160,23 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
       toast.error(errorMessage(e));
     } finally {
       setTimeout(() => setSwitching(false), 3000); // a short pause, so a double tap cannot alert everyone twice
+    }
+  }
+
+  /** Sends the "1 minute until you switch" heads-up to the coaches of this workout's groups. The TV is left alone. */
+  async function switchWarning() {
+    if (warning) return;
+    setWarning(true);
+    try {
+      const r = await apiFetch<{ assigned: number; notified: number; push: boolean }>(`/api/tvs/${tv.id}/switch-warning`, { method: 'POST' });
+      if (r.assigned === 0) toast("No coaches are assigned to this workout's groups yet, so nobody was warned.");
+      else if (!r.push) toast('Push notifications are not set up on this site, so no phones were warned.');
+      else if (r.notified === 0) toast('The coaches in charge have this warning turned off.');
+      else toast.success(`Warned ${r.notified} coach${r.notified === 1 ? '' : 'es'}: 1 minute until the switch.`);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setTimeout(() => setWarning(false), 3000); // a short pause, so a double tap cannot warn everyone twice
     }
   }
 
@@ -202,23 +220,43 @@ function RemotePanel({ tv, sessions }: { tv: TvOption; sessions: SessionSummary[
       )}
 
       {!idle ? (
-        <div>
-          <button
-            className="btn btn-lg w-full !min-h-[4.25rem] !text-lg font-extrabold"
-            style={{ background: 'var(--warning)', color: '#000' }}
-            onClick={switchGroups}
-            disabled={switching}
-            data-testid="switch-groups"
-          >
-            {switching ? <Spinner /> : <ArrowLeftRight size={22} />} Switch groups
-          </button>
-          <p className="mt-1.5 text-xs text-ink-3">
-            {coachCount > 0
-              ? `Flashes the TV and alerts the ${coachCount} coach${coachCount === 1 ? '' : 'es'} in charge of this workout's groups.`
-              : runningSession
-                ? 'This workout has no groups with coaches yet, so this only flashes the TV. Add them under Schedule, Edit.'
-                : "Flashes the TV and alerts the coaches in charge of this workout's groups."}
-          </p>
+        <div className="space-y-4">
+          <div>
+            <button
+              className="btn btn-ghost btn-lg w-full !min-h-[3.5rem] !text-base font-extrabold"
+              style={{ border: '2px solid var(--warning)' }}
+              onClick={switchWarning}
+              disabled={warning}
+              data-testid="switch-warning"
+            >
+              {warning ? <Spinner /> : <BellRing size={20} />} 1 minute warning
+            </button>
+            <p className="mt-1.5 text-xs text-ink-3">
+              {coachCount > 0
+                ? `Tells the ${coachCount} coach${coachCount === 1 ? '' : 'es'} in charge of this workout's groups that a switch is 1 minute away. Nothing changes on the TV.`
+                : runningSession
+                  ? 'This workout has no groups with coaches yet, so nobody would be warned. Add them under Schedule, Edit.'
+                  : "Tells the coaches in charge of this workout's groups that a switch is 1 minute away. Nothing changes on the TV."}
+            </p>
+          </div>
+          <div>
+            <button
+              className="btn btn-lg w-full !min-h-[4.25rem] !text-lg font-extrabold"
+              style={{ background: 'var(--warning)', color: '#000' }}
+              onClick={switchGroups}
+              disabled={switching}
+              data-testid="switch-groups"
+            >
+              {switching ? <Spinner /> : <ArrowLeftRight size={22} />} Switch groups
+            </button>
+            <p className="mt-1.5 text-xs text-ink-3">
+              {coachCount > 0
+                ? `Flashes the TV and alerts the ${coachCount} coach${coachCount === 1 ? '' : 'es'} in charge of this workout's groups.`
+                : runningSession
+                  ? 'This workout has no groups with coaches yet, so this only flashes the TV. Add them under Schedule, Edit.'
+                  : "Flashes the TV and alerts the coaches in charge of this workout's groups."}
+            </p>
+          </div>
         </div>
       ) : null}
 

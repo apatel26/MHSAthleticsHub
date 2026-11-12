@@ -1173,6 +1173,16 @@ async function main() {
     r = await admin.post('/api/tvs/00000000-0000-4000-8000-000000000000/switch-groups');
     check('an unknown TV is 404', r.status === 404, show(r));
 
+    // 1 minute warning: the heads-up before the switch
+    r = await anon.post(`/api/tvs/${tv2id}/switch-warning`);
+    check('1 minute warning needs a sign-in (401)', r.status === 401, show(r));
+    r = await tv.post(`/api/tvs/${tv2id}/switch-warning`);
+    check('a TV screen (signed in as no one) cannot send the 1 minute warning (401)', r.status === 401, show(r));
+    r = await admin.post(`/api/tvs/${tv2id}/switch-warning`);
+    check('1 minute warning with nothing running says so (409 NOT_RUNNING) and warns nobody', r.status === 409 && r.json?.code === 'NOT_RUNNING', show(r));
+    r = await admin.post('/api/tvs/00000000-0000-4000-8000-000000000000/switch-warning');
+    check('1 minute warning for an unknown TV is 404', r.status === 404, show(r));
+
     r = await admin.post(`/api/tvs/${tv2id}/command`, { type: 'start', sessionId: gsid });
     check('start the grouped workout on the second TV', r.status === 200 && r.json?.state?.status === 'running', show(r));
     since = pushHits.length;
@@ -1196,15 +1206,44 @@ async function main() {
     sw = pushHits.slice(since).filter(h => h.body?.data?.kind === 'switch-groups');
     check('and is then skipped: three assigned, two alerted', r.status === 200 && r.json?.assigned === 3 && r.json?.notified === 2 && !sw.flatMap(ids).includes(gc1.id), `${show(r)} ${JSON.stringify(sw.flatMap(ids))}`);
 
+    // 1 minute warning while the grouped workout runs: the same coaches, its own switch, and the TV is left alone
+    r = await admin.get(`/api/tvs/${tv2id}/state`);
+    const signalBefore = r.json?.state?.signal?.at ?? null;
+    since = pushHits.length;
+    r = await admin.post(`/api/tvs/${tv2id}/switch-warning`);
+    check('1 minute warning reports the three coaches in charge and that all three were warned', r.status === 200 && r.json?.assigned === 3 && r.json?.notified === 3 && r.json?.push === true, show(r));
+    await sleep(2200);
+    let wn = pushHits.slice(since).filter(h => h.body?.data?.kind === 'switch-warning');
+    check('three urgent warnings go out (one for each different set of groups)', wn.length === 3 && wn.every(h => h.body.priority === 10 && h.body.ttl === 120 && !h.body.web_push_topic && /^1 MINUTE TO SWITCH/.test(title(h))), `${wn.length}: ${JSON.stringify(wn.map(h => [h.body.priority, h.body.ttl, title(h)]))}`);
+    check('only the coaches in charge are warned, and nobody else', JSON.stringify(wn.flatMap(ids).sort()) === JSON.stringify([gc1.id, gc2.id, gc3.id].sort()), JSON.stringify(wn.flatMap(ids)));
+    const wnFor = id => wn.find(h => ids(h).includes(id))?.body?.contents?.en ?? '';
+    check('each coach is told about their own group(s)', /Group A\)/.test(wnFor(gc1.id)) && !/Group B/.test(wnFor(gc1.id)) && /Group A, Group B/.test(wnFor(gc2.id)) && /Group B\)/.test(wnFor(gc3.id)) && !/Group A/.test(wnFor(gc3.id)) && /1 minute/.test(wnFor(gc1.id)), [gc1, gc2, gc3].map(c => wnFor(c.id)).join(' | '));
+    check('the warning is not the switch alarm: no Switch groups alert goes out with it', pushHits.slice(since).filter(h => h.body?.data?.kind === 'switch-groups').length === 0, JSON.stringify(pushHits.slice(since).map(h => h.body?.data?.kind)));
+    r = await admin.get(`/api/tvs/${tv2id}/state`);
+    check('the TV is left alone: no new flash signal, and the same block is still running', (r.json?.state?.signal?.at ?? null) === signalBefore && r.json?.state?.status === 'running' && r.json?.state?.stepIndex === 0, show(r));
+    r = await c1.put('/api/me/notifications', { scope: 'all', events: { switchGroups: { push: false }, switchWarning: { push: false } } });
+    check('a coach can turn the 1 minute warning off for themselves', r.status === 200 && r.json?.prefs?.events?.switchWarning?.push === false, show(r));
+    since = pushHits.length;
+    r = await admin.post(`/api/tvs/${tv2id}/switch-warning`);
+    await sleep(2200);
+    wn = pushHits.slice(since).filter(h => h.body?.data?.kind === 'switch-warning');
+    check('and is then skipped: three assigned, two warned', r.status === 200 && r.json?.assigned === 3 && r.json?.notified === 2 && !wn.flatMap(ids).includes(gc1.id), `${show(r)} ${JSON.stringify(wn.flatMap(ids))}`);
+
     r = await admin.post(`/api/tvs/${tv2id}/command`, { type: 'start', sessionId: sid });
     since = pushHits.length;
     r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
     check('a workout with no groups: the TV still flashes, nobody is alerted', r.status === 200 && r.json?.assigned === 0 && r.json?.notified === 0 && (await quiet(since)), `${show(r)} ${pushHits.length - since} sent`);
 
+    since = pushHits.length;
+    r = await admin.post(`/api/tvs/${tv2id}/switch-warning`);
+    check('1 minute warning on a workout with no groups: nobody is warned', r.status === 200 && r.json?.assigned === 0 && r.json?.notified === 0 && (await quiet(since)), `${show(r)} ${pushHits.length - since} sent`);
+
     pushMode = 'error';
     r = await admin.post(`/api/tvs/${tv2id}/command`, { type: 'start', sessionId: gsid });
     r = await admin.post(`/api/tvs/${tv2id}/switch-groups`);
     check('if the notification service is down the button still works (the TV flashes)', r.status === 200 && r.json?.ok === true, show(r));
+    r = await admin.post(`/api/tvs/${tv2id}/switch-warning`);
+    check('and so does the 1 minute warning (it just cannot reach phones)', r.status === 200 && r.json?.ok === true, show(r));
     pushMode = 'ok';
 
     let rl2;
@@ -1213,6 +1252,12 @@ async function main() {
       if (rl2.status === 429) break;
     }
     check('pressing Switch groups over and over is rate limited (429)', rl2?.status === 429, show(rl2));
+    let rl3;
+    for (let i = 0; i < 14; i++) {
+      rl3 = await admin.post(`/api/tvs/${tv2id}/switch-warning`);
+      if (rl3.status === 429) break;
+    }
+    check('pressing 1 minute warning over and over is rate limited (429), separately from Switch groups', rl3?.status === 429, show(rl3));
 
     // "Only my groups"
     since = pushHits.length;

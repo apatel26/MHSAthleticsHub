@@ -60,12 +60,19 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 
 /**
  * "Switch groups" arrived while this page is open: sound the same loud alarm the TV uses and vibrate the phone
- * (Android; iPhones ignore vibration). The notification itself still shows as usual.
+ * (Android; iPhones ignore vibration). The "1 minute warning" gets a shorter, gentler cue (the double beep and one short
+ * buzz), so the two cannot be mistaken for each other. The notification itself still shows as usual.
  */
 export function alarmIfUrgent(data: Record<string, unknown> | undefined): void {
-  if (data?.kind !== 'switch-groups') return;
+  const kind = data?.kind;
+  if (kind !== 'switch-groups' && kind !== 'switch-warning') return;
   try {
     unlockAudio();
+    if (kind === 'switch-warning') {
+      playTone('ten', 1);
+      navigator.vibrate?.([300, 150, 300]);
+      return;
+    }
     playTone('switch', 1);
     navigator.vibrate?.([500, 150, 500, 150, 500, 150, 900]);
   } catch {

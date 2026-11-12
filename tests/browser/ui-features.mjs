@@ -1201,6 +1201,50 @@ try {
     await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'stop' });
   });
 
+  await section(tvPage, '7e. 1 minute warning: the phone warns the coaches and the TV stays quiet', async () => {
+    const patch = p =>
+      p.evaluate(() => {
+        if (window.__beepsPatched) return;
+        window.__beepsPatched = true;
+        window.__beeps = [];
+        const orig = OscillatorNode.prototype.start;
+        OscillatorNode.prototype.start = function (...a) {
+          window.__beeps.push({ type: this.type, freq: this.frequency.value });
+          return orig.apply(this, a);
+        };
+      });
+    await patch(tvPage);
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'start', sessionId: sid });
+    await tvPage.keyboard.press('Shift'); // unlocks sound on the TV, as a real one would be
+    await sleep(1500);
+
+    await page.goto(`${BASE}/dashboard/control?tv=${tvId}`);
+    await settle(page);
+    const warn = page.getByTestId('switch-warning');
+    const sw = page.getByTestId('switch-groups');
+    await warn.waitFor({ timeout: 12000 });
+    ok('the phone Remote has a 1 minute warning button while a workout runs', (await warn.isVisible()) && /1 minute warning/i.test(await warn.innerText()));
+    const wb = await warn.boundingBox();
+    const sb = await sw.boundingBox();
+    ok('...above Switch groups (the warning comes first), which stays the biggest button', !!wb && !!sb && wb.y < sb.y && sb.height > wb.height && Math.abs(wb.width - sb.width) < 2, JSON.stringify({ wb, sb }));
+    // This test workout has no groups, so the page says nobody would be warned; with coaches it says the TV is left alone.
+    ok('...and says what it will do', await page.getByText(/nobody would be warned|Tells the \d+ coach|Nothing changes on the TV/i).first().isVisible());
+    await page.screenshot({ path: `${SHOTS}${ENGINE}-remote-warning.png` });
+
+    await tvPage.evaluate(() => void (window.__beeps = []));
+    const [res] = await Promise.all([page.waitForResponse(r => r.url().includes(`/api/tvs/${tvId}/switch-warning`) && r.request().method() === 'POST'), warn.click()]);
+    ok('pressing it succeeds', res.status() === 200, String(res.status()));
+    await page.getByText(/nobody was warned|no phones were warned|turned off|Warned \d+ coach/).first().waitFor({ timeout: 8000 });
+    ok('...and tells you what happened', true);
+    ok('...then pauses for a moment, so a double tap cannot warn everyone twice', await warn.isDisabled());
+
+    await sleep(2000);
+    const seen = await tvPage.evaluate(() => window.__beeps ?? []);
+    ok('the TV shows no SWITCH GROUPS banner for a warning', (await tvPage.getByTestId('tv-switch').count()) === 0);
+    ok('...and plays no switch alarm', seen.filter(b => b.freq === 1000 || b.freq === 1500).length === 0, JSON.stringify(seen));
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'stop' });
+  });
+
   await section(tvPage, '8. Full screen button', async () => {
     const supported = await tvPage.evaluate(() => !!document.documentElement.requestFullscreen);
     const btn = tvPage.getByRole('button', { name: 'Full screen' });
@@ -1321,6 +1365,7 @@ try {
     ok('the choices are grouped under headings (Workouts, Groups, TVs and timer, People and quotes, My account)', ['Workouts', 'Groups', 'TVs and timer', 'People and quotes', 'My account'].every(h => headings.includes(h)), JSON.stringify(headings));
     ok('workout messages start as push on, email off', (await checked('workoutAdded', 'push')) && !(await checked('workoutAdded', 'email')));
     ok('the Switch groups alert is push only (no email switch)', (await sw('switchGroups', 'email').count()) === 0 && (await checked('switchGroups', 'push')));
+    ok('the 1-minute switch warning has its own switch: push only, on to start with', (await sw('switchWarning', 'email').count()) === 0 && (await checked('switchWarning', 'push')));
 
     await sw('workoutAdded', 'push').click();
     await saved();
@@ -1341,7 +1386,7 @@ try {
     await page.getByTestId('preset-essentials').click();
     await saved();
     const ess = (await apiPrefs()).events;
-    ok('"Just the essentials" keeps the morning schedule, group alerts and security notice, and nothing noisy', ess.morning.push && ess.morning.email && ess.switchGroups.push && ess.groupAssigned.push && ess.passwordChanged.email && !ess.workoutAdded.push && !ess.quotesChanged.push && !ess.peopleChanged.push);
+    ok('"Just the essentials" keeps the morning schedule, group alerts and security notice, and nothing noisy', ess.morning.push && ess.morning.email && ess.switchGroups.push && ess.switchWarning.push && ess.groupAssigned.push && ess.passwordChanged.email && !ess.workoutAdded.push && !ess.quotesChanged.push && !ess.peopleChanged.push);
 
     await page.getByTestId('scope-mine').click();
     await saved();

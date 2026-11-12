@@ -13,6 +13,7 @@ import {
   quoteMessage,
   sameWorkout,
   switchGroupsMessage,
+  switchWarningMessage,
   tvStatusMessage,
   workoutChangeMessage,
   workoutStartedMessage,
@@ -173,6 +174,18 @@ describe('groups and coaches wording', () => {
     expect(switchGroupsMessage('Football', ['Group A', 'Group B']).body).toBe('Your groups (Group A, Group B): move to your next station now.');
     expect(switchGroupsMessage('Football', []).body).toBe('move to your next station now.');
     expect(one.topic).toBeUndefined(); // two presses must be two alerts, never one replacing the other
+  });
+
+  it('makes the 1 minute warning urgent, specific to the coach, and clearly not the switch itself', () => {
+    const one = switchWarningMessage('Football', ['Group A']);
+    expect(one).toMatchObject({ event: 'switchWarning', urgent: true, kind: 'switch-warning', path: '/dashboard/control' });
+    expect(one.title).toBe('1 MINUTE TO SWITCH · Football');
+    expect(one.body).toBe('Your group (Group A): get ready to switch stations in 1 minute.');
+    expect(switchWarningMessage('Football', ['Group A', 'Group B']).body).toBe('Your groups (Group A, Group B): get ready to switch stations in 1 minute.');
+    expect(switchWarningMessage('Football', []).body).toBe('Get ready to switch stations in 1 minute.');
+    expect(one.topic).toBeUndefined();
+    expect(one.kind).not.toBe(switchGroupsMessage('Football', ['Group A']).kind); // the open page plays a different cue for each
+    expect(one.title).not.toMatch(/switch groups now/i);
   });
 
   it('tells a coach which workouts they were just put in charge of', () => {

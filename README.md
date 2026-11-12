@@ -13,7 +13,8 @@ Weight room timers, daily workouts and schedules for the MHS athletics departmen
 - **Phones** control the same timer (start, pause, skip, +/-30s). The TV can also be controlled from the TV itself.
 - **Groups and coaches:** a workout can be split into named groups (Group A, Group B...) with one or several coaches in
   charge of each. A **Switch groups** button on the phone Remote flashes the TV, sounds a loud alarm there, and sends an
-  urgent notification to the coaches of that workout's groups, and to nobody else. See "Groups and Switch groups".
+  urgent notification to the coaches of that workout's groups, and to nobody else. A **1 minute warning** button above it
+  sends those same coaches a heads-up first, without touching the TV. See "Groups and Switch groups".
 - **Notifications, your choice** (email through Resend, push through OneSignal): every person chooses, for each kind of
   message, push, email, both or neither (Settings, Notifications). Workout changes, the morning schedule, being put in a
   group, the urgent switch alert, TVs, people, quotes and password notices are all on the list. See "Notifications".
@@ -34,7 +35,7 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Who gets which message (push and email) | `lib/notify.ts`, `lib/notify-prefs.ts` (the list of events and each person's choices), `lib/push-messages.ts` (the wording) |
 | Push transport (OneSignal) | `lib/push.ts`, `app/api/push/test/route.ts`, `components/push.ts`, `components/PushCard.tsx`, `public/OneSignalSDKWorker.js` |
 | Notification choices screen | `components/NotificationsCard.tsx`, `app/api/me/notifications/route.ts`, `app/api/me/test-email/route.ts` |
-| Groups, Switch groups | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts` |
+| Groups, Switch groups, 1 minute warning | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts`, `app/api/tvs/[id]/switch-warning/route.ts` |
 | Schedule month view | `lib/calendar.ts` (month grid and labels), `app/dashboard/schedule/ScheduleClient.tsx` |
 | Workout presets and folders (and their order) | `lib/preset-model.ts` (the rules, shared with the browser), `lib/presets.ts` (encrypted storage), `app/api/presets/*`, `app/api/preset-folders/*`, `components/PresetsPanel.tsx`, `components/PresetModals.tsx`, `components/usePresets.ts` |
 | TV updates itself after a release | `next.config.mjs` (build id and header), `lib/build-id.ts`, `lib/build-watch.ts` (the rules), `components/useAutoUpdate.ts`, `components/api.ts` (notes the id), `app/api/version/route.ts` |
@@ -212,6 +213,13 @@ kept when you copy a day or duplicate a workout, and are stored encrypted. The T
   three-part alarm, and an **urgent** notification (top priority, and it expires after 2 minutes so an old one never arrives
   late) goes to the coaches in charge of that workout's groups, each told about their own group(s). Nobody else is messaged.
   With no groups set up it only flashes the TV. A TV accepts up to 10 presses a minute.
+- **1 minute warning** (the button just above Switch groups, also while a workout runs): the heads-up before a switch. It
+  sends an **urgent** notification ("1 MINUTE TO SWITCH · team") to exactly the same coaches as Switch groups, each told
+  about their own group(s), so they can get ready. It leaves the TV alone: no banner and no alarm in front of the athletes.
+  Each coach has their own switch for it in Settings, Notifications (push only, on to start with), separate from the Switch
+  groups alert, so one can be turned off without the other. If the dashboard is open on a coach's phone it also plays the
+  short double beep and one buzz (the Switch groups alarm is longer and louder, so the two cannot be confused). It has its
+  own limit of 10 presses a minute per TV and is recorded in the audit log as `timer.switch_warning`.
 - **Being put in a group** sends that coach a message (one message per coach, even for several workouts), for workouts from
   today up to two weeks ahead. Renaming a group, or saving again, sends nothing.
 - **Sound.** A web notification cannot carry its own sound file, so a coach's phone plays its normal notification sound. To
@@ -251,8 +259,8 @@ On the left is the **Presets** panel (on a phone it folds away until you tap it)
 ## Notifications
 
 In **Settings** every person has a list of everything they can be told about, each with a **Push** and an **Email** switch:
-a workout added, changed or removed, a whole day copied, the morning schedule, being put in a group, the Switch groups alert
-(push only), a workout started on a TV, a TV connected or removed, people added or removed, quotes added or removed, and their
+a workout added, changed or removed, a whole day copied, the morning schedule, being put in a group, the 1 minute switch warning and the Switch groups alert
+(both push only), a workout started on a TV, a TV connected or removed, people added or removed, quotes added or removed, and their
 own password changing. **Everything**, **Just the essentials** and **Nothing** set the whole list in one tap, and
 **Only workouts I'm in charge of** limits the workout messages and the morning schedule to workouts where that person is in a group.
 

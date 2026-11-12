@@ -16,6 +16,7 @@ import {
   peopleMessage,
   quoteMessage,
   switchGroupsMessage,
+  switchWarningMessage,
   tvStatusMessage,
   workoutChangeMessage,
   workoutStartedMessage,
@@ -176,10 +177,15 @@ export interface SwitchPlan {
   batches: Array<{ ids: string[]; notice: Notice }>;
 }
 
-/** Works out who to alert for "Switch groups" without sending anything. */
-export function planSwitch(session: { team: string; groups: GroupLike[] }, targets: NotifyTarget[]): SwitchPlan {
+/**
+ * Works out who to alert for "Switch groups" (`'now'`) or for the "1 minute warning" before it (`'warning'`), without sending
+ * anything. Both go to exactly the same people: the coaches in charge of this workout's groups who have that alert turned on.
+ */
+export function planSwitch(session: { team: string; groups: GroupLike[] }, targets: NotifyTarget[], kind: 'now' | 'warning' = 'now'): SwitchPlan {
+  const event = kind === 'warning' ? 'switchWarning' : 'switchGroups';
+  const message = kind === 'warning' ? switchWarningMessage : switchGroupsMessage;
   const assigned = involvedCoaches(session);
-  const eligible = targets.filter(t => assigned.includes(t.id) && wants(t.prefs, 'switchGroups', 'push'));
+  const eligible = targets.filter(t => assigned.includes(t.id) && wants(t.prefs, event, 'push'));
   const byGroups = new Map<string, string[]>();
   for (const t of eligible) {
     const key = groupsOfCoach(session.groups, t.id).join('\u0000');
@@ -188,7 +194,7 @@ export function planSwitch(session: { team: string; groups: GroupLike[] }, targe
   return {
     assigned: assigned.length,
     recipients: eligible.length,
-    batches: [...byGroups].map(([key, ids]) => ({ ids, notice: switchGroupsMessage(session.team, key ? key.split('\u0000') : []) })),
+    batches: [...byGroups].map(([key, ids]) => ({ ids, notice: message(session.team, key ? key.split('\u0000') : []) })),
   };
 }
 
