@@ -1,4 +1,22 @@
 'use client';
+import { BUILD_HEADER } from '@/lib/build-id';
+
+// Every answer from the server says which version of the app produced it. The newest one seen is remembered here, so a screen
+// that has been open for days (a TV) can tell that a release has happened (see components/useAutoUpdate.ts).
+let newestBuild: string | null = null;
+const buildListeners = new Set<() => void>();
+export const subscribeBuild = (listener: () => void) => {
+  buildListeners.add(listener);
+  return () => void buildListeners.delete(listener);
+};
+export const getNewestBuild = () => newestBuild;
+function noteBuild(res: Response) {
+  const id = res.headers.get(BUILD_HEADER);
+  if (id && id !== newestBuild) {
+    newestBuild = id;
+    buildListeners.forEach(l => l());
+  }
+}
 
 export class ApiClientError extends Error {
   constructor(
@@ -24,6 +42,7 @@ export async function apiFetch<T = unknown>(path: string, init: { method?: strin
   } catch {
     throw new ApiClientError(0, 'Cannot reach the server. Check the connection and try again.');
   }
+  noteBuild(res);
   let data: unknown = null;
   try {
     data = await res.json();

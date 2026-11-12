@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { ArrowLeftRight, Maximize, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2, WifiOff } from 'lucide-react';
 import { audioRunning, playTone, unlockAudio } from '@/components/audio';
 import { errorMessage } from '@/components/api';
+import { useAutoUpdate } from '@/components/useAutoUpdate';
 import { useBeeps, useTick, useTvFeed, useTvInfo } from '@/components/useTvFeed';
 import { TimerView } from '@/components/tv/TimerView';
 import { IdleScreen, PairScreen } from '@/components/tv/TvScreens';
@@ -40,8 +41,11 @@ export function TvClient() {
   const switching = signalAt !== null && viewNow - signalAt < SWITCH_SHOW_MS;
   // playTone() itself does nothing while the browser still has audio locked, so beeps can stay enabled.
   useBeeps(state, serverNow, paired, settings.sound);
+  // After a release the TV reloads itself (never mid-workout, never while someone is using it). The PIN screen does not poll
+  // the server, so it asks for the version itself.
+  useAutoUpdate({ busy: state.status === 'running' || state.status === 'paused', ask: !paired });
 
-  // Latest volume for the one-time unlock beep below (that effect only runs once).
+  // Latest volume for the "Switch groups" alarm below (that effect does not restart when the volume changes).
   const volume = settings.sound.volume;
   const soundEnabled = settings.sound.enabled;
   const volumeRef = useRef(volume);
@@ -70,16 +74,12 @@ export function TvClient() {
     if (soundEnabled && serverNow() - signalAt < SWITCH_SHOW_MS) playTone('switch', volumeRef.current / 100);
   }, [paired, signalAt, soundEnabled, serverNow]);
 
-  // Browsers keep audio locked until a key press or click. The first one unlocks it for good.
+  // Browsers keep audio locked until a key press or click. The first one unlocks it for good, silently: it must never beep
+  // by itself (typing a PIN, pressing a remote button or tapping an idle TV used to play a loud "sound works" tick).
+  // The phone remote's "Test sound" button and the volume slider are how a coach checks that sound works.
   useEffect(() => {
-    let confirmed = false;
     const unlock = () => {
-      const ok = unlockAudio();
-      if (ok && !confirmed) {
-        confirmed = true;
-        playTone('tick', volumeRef.current / 100); // a short confirmation that sound works
-      }
-      if (ok) {
+      if (unlockAudio()) {
         window.removeEventListener('pointerdown', unlock);
         window.removeEventListener('keydown', unlock);
       }

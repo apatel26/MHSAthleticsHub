@@ -37,6 +37,7 @@ Stack: Next.js (App Router) + TypeScript + Tailwind, Supabase (Postgres), Vercel
 | Groups, Switch groups | `components/GroupsEditor.tsx`, `app/api/tvs/[id]/switch-groups/route.ts` |
 | Schedule month view | `lib/calendar.ts` (month grid and labels), `app/dashboard/schedule/ScheduleClient.tsx` |
 | Workout presets and folders (and their order) | `lib/preset-model.ts` (the rules, shared with the browser), `lib/presets.ts` (encrypted storage), `app/api/presets/*`, `app/api/preset-folders/*`, `components/PresetsPanel.tsx`, `components/PresetModals.tsx`, `components/usePresets.ts` |
+| TV updates itself after a release | `next.config.mjs` (build id and header), `lib/build-id.ts`, `lib/build-watch.ts` (the rules), `components/useAutoUpdate.ts`, `components/api.ts` (notes the id), `app/api/version/route.ts` |
 | TV next-block animation | `components/tv/ExerciseStage.tsx` (the three layers), `lib/tv-stage.ts` (where they sit), `components/tv/TimerView.tsx`, `app/globals.css` |
 | "Check this device" for push | `lib/push-diagnosis.ts` (the rules), `app/api/push/devices/route.ts`, `components/PushCard.tsx` |
 
@@ -175,6 +176,21 @@ seconds:
   the positions are worked out in `lib/tv-stage.ts`), so it stays smooth on a slow TV. Per TV, and it can be switched off.
 - **When a workout finishes**: "Workout complete" stays on screen for a set time (15 seconds by default, 5 to 120), with
   a small countdown, then the TV goes back to its idle screen.
+- **Updates itself after a release**: every deployment has its own id (Vercel's deployment id), stamped into the page and into an
+  `x-build-id` header on every API answer. A TV asks the server for its state every second or two, so it notices a release within
+  seconds and reloads itself onto the new version. It only does that at a quiet moment: **never while a workout is running or
+  paused** (it waits for the workout to end), and not within 20 seconds of anyone touching the screen. A TV at the PIN screen asks
+  `GET /api/version` once a minute instead. It tries a given version only once every ten minutes, so a stuck cache can never make it
+  reload in a loop. The code is `components/useAutoUpdate.ts` (the rules are `lib/build-watch.ts`). **A TV that is already open runs
+  the old code, so it needs one manual refresh after the first release that contains this; from then on it is automatic.** After a
+  reload the browser may lock sound again until a key is pressed on the TV (unless the browser allows autoplay; the "sound is off"
+  banner shows meanwhile). Do not run commands (such as `git`) inside `next.config.mjs`: in `next dev` it makes the page reload forever.
+- **Sound**: nothing beeps by itself. Unlocking audio on the first key press or tap is silent (it used to play a loud tick, which
+  sounded like a random beep on the PIN screen and on an idle TV). The only beeps are the timer's (10 seconds, last five, block end),
+  one at the new level when a coach changes the volume, the Switch groups alarm, and the Test sound button.
+- **Animations ignore "reduce motion"**: the fades and glides on the TV (next-block preview, "Workout complete", quotes) stay on even if
+  the computer or TV browser has that accessibility setting on, because it is a wall display and honouring it made the exercises pop in
+  instantly. Only the repeating pulses and flashes (last seconds, Switch groups banner, full-screen button glow) respect it.
 - **Sound**: on/off, the 10-second beep, the last-5-seconds ticks, the end tone, volume (with a **Test sound** button).
   The beeps are loud square-wave tones; **100% is the loudest the TV's speakers can go** (also turn up the TV's own
   volume). The phone **Remote** page has a **TV volume** slider too: the TV beeps once at the new level so you can hear it.

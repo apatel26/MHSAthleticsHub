@@ -209,6 +209,19 @@ async function main() {
   r = await anon.get('/api/cron/digest', { origin: false, headers: { Authorization: 'Bearer wrong' } });
   check('cron route with a wrong secret -> 401', r.status === 401, show(r));
 
+  section('1b. Which version is live (TVs reload themselves after a release)');
+  {
+    const v = await anon.get('/api/version');
+    const build = v.headers.get('x-build-id');
+    check('anyone can ask which version is live, and the answer is just an id', v.status === 200 && typeof v.json?.build === 'string' && v.json.build.length > 0 && Object.keys(v.json).length === 1, show(v));
+    check('every answer from the API carries the same version id in a header', !!build && build === v.json?.build, `${build} vs ${v.json?.build}`);
+    const refused = await anon.get('/api/me');
+    check('...including a refusal (401 for someone not signed in)', refused.status === 401 && refused.headers.get('x-build-id') === build, `${refused.status} ${refused.headers.get('x-build-id')}`);
+    const gone = await anon.get('/api/tv/state');
+    check('...and the TV state poll (the one an open TV makes every second or two)', gone.headers.get('x-build-id') === build, `${gone.status} ${gone.headers.get('x-build-id')}`);
+    check('the version answer is never cached', /no-store/.test(v.headers.get('cache-control') ?? ''), v.headers.get('cache-control') ?? '');
+  }
+
   section('2. CSRF and input hardening');
   r = await anon.req('POST', '/api/auth/login', { body: { username: 'a', password: 'b' }, origin: false, headers: { Origin: 'https://evil.example' } });
   check('cross-origin POST is blocked (403)', r.status === 403, show(r));

@@ -143,10 +143,10 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 .tv-layer {
   position: absolute; left: 0; top: 0; width: 100%; transform-origin: 0 0;
   transition-property: transform, opacity, visibility; /* visibility flips only once the fade has finished */
-  transition-duration: 1.05s, 0.6s, 0.6s;
-  transition-timing-function: cubic-bezier(0.45, 0, 0.15, 1), ease, linear;
+  transition-duration: 1.05s, 0.85s, 0.85s;
+  transition-timing-function: cubic-bezier(0.45, 0, 0.15, 1), ease-in-out, linear;
 }
-.tv-layer[data-role='next'][data-shown='true'] { transition-delay: 0.12s, 0.3s, 0.3s; } /* it rises a moment after this block starts moving up */
+.tv-layer[data-role='next'][data-shown='true'] { transition-delay: 0.12s, 0.25s, 0.25s; } /* it rises a moment after this block starts moving up */
 .tv-layer[data-role='prev'] { transition-duration: 1.05s, 0.45s, 0.45s; }
 .tv-layer-body { animation: tvrise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both; }
 .tv-layer-body:not([data-empty='true']) { border-left: 0.8vmin solid var(--bar, var(--phase)); padding-left: 3vmin; }
@@ -171,8 +171,10 @@ body { font-family: var(--font-geist-sans), system-ui, -apple-system, 'Segoe UI'
 @keyframes tvswitch { from { transform: scale(1); } to { transform: scale(1.04); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .tv-urgent, .tv-fade, .tv-attention, .tv-switch, .tv-layer-body { animation: none; }
-  .tv-layer, .tv-eyebrow, .tv-divider, .tv-divider > i { transition: none; }
+  /* Only the repeating pulses and flashes stop. The TV's fades and glides (the next-block preview, "Workout complete", quotes)
+     are the point of a wall display, and many computers and TV browsers have "reduce motion" switched on without anyone
+     knowing: honouring it there made the exercises pop in instantly. */
+  .tv-urgent, .tv-attention, .tv-switch { animation: none; }
 }
 
 /* Compact variant: the same timer inside a card (phone remote), sized by its container instead of the whole screen. */

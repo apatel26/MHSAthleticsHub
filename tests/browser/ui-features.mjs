@@ -655,6 +655,135 @@ try {
     return false;
   };
 
+  await section(tvPage, '6a. TV sounds: nothing beeps by itself on the PIN screen or while idle', async () => {
+    // Autoplay allowed, as on a kiosk or a TV set up for it: this is the case where a stray beep can actually be heard.
+    const loud = await (ENGINE === 'webkit' ? webkit : chromium).launch({ args: ENGINE === 'chromium' ? ['--autoplay-policy=no-user-gesture-required'] : [] });
+    try {
+      const c = await loud.newContext({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: true });
+      await c.addInitScript(() => {
+        window.__tones = [];
+        const Ctor = window.AudioContext;
+        if (!Ctor) return;
+        const make = Ctor.prototype.createOscillator;
+        Ctor.prototype.createOscillator = function (...args) {
+          window.__tones.push(Math.round(performance.now()));
+          return make.apply(this, args);
+        };
+      });
+      const mk2 = await api(ctx, 'POST', '/api/tvs', { name: `${tvName} quiet` });
+      const tv2 = mk2.json?.tv?.id;
+      if (tv2) created.tvs.push(tv2);
+      ok('a second TV was made for the sound check', !!tv2 && !!mk2.json?.pin, JSON.stringify(mk2.json).slice(0, 160));
+      const p = await c.newPage();
+      const tones = () => p.evaluate(() => window.__tones.length);
+      await p.goto(`${BASE}/tv`);
+      await settle(p);
+      const pinBox = p.getByLabel('Pairing PIN');
+      await pinBox.waitFor({ timeout: 10000 });
+      await sleep(5000);
+      ok('the PIN screen is silent on its own', (await tones()) === 0, `${await tones()} tones`);
+      await pinBox.click();
+      await pinBox.pressSequentially('12', { delay: 200 });
+      await sleep(600);
+      ok('...and typing the PIN makes no sound (no beep on the first or second key or click)', (await tones()) === 0, `${await tones()} tones`);
+      await pinBox.fill('');
+      await pinBox.pressSequentially(mk2.json.pin, { delay: 25 });
+      await p.getByRole('button', { name: /pair|connect|continue|start/i }).first().click();
+      await pinBox.waitFor({ state: 'detached', timeout: 15000 });
+      await sleep(1500);
+      ok('pairing itself is silent', (await tones()) === 0, `${await tones()} tones`);
+      await sleep(12000);
+      ok('an idle TV stays silent', (await tones()) === 0, `${await tones()} tones`);
+      await p.mouse.click(300, 300);
+      await p.keyboard.press('ArrowDown');
+      await p.keyboard.press('Enter');
+      await sleep(800);
+      ok('...even when someone clicks or presses buttons on it', (await tones()) === 0, `${await tones()} tones`);
+      // The one beep that is meant to happen: a coach changes the volume, so they can hear the new level.
+      const cur = (await api(ctx, 'GET', `/api/tvs/${tv2}/settings`)).json.settings;
+      await api(ctx, 'PUT', `/api/tvs/${tv2}/settings`, { ...cur, sound: { ...cur.sound, volume: cur.sound.volume === 40 ? 60 : 40 } });
+      for (let i = 0; i < 20 && (await tones()) === 0; i++) await sleep(500);
+      await sleep(600);
+      ok('changing the volume from a phone beeps once, at the new level (so the coach can hear it)', (await tones()) === 1, `${await tones()} tones`);
+      await sleep(8000);
+      ok('...and nothing after that', (await tones()) === 1, `${await tones()} tones`);
+    } finally {
+      await loud.close();
+    }
+  });
+
+  await section(tvPage, '6b. TVs update themselves after a release (never mid-workout, never while in use, never in a loop)', async () => {
+    const FAKE = `release-${stamp}`; // what the server will appear to say after a new release
+    const stamped = async (page, glob) =>
+      page.route(glob, async route => {
+        const r = await route.fetch();
+        await route.fulfill({ response: r, headers: { ...r.headers(), 'x-build-id': FAKE } });
+      });
+    const alive = async page => page.evaluate(() => window.__stay === true).catch(() => false); // false once the page has reloaded
+    const mark = page => page.evaluate(() => { window.__stay = true; });
+
+    const mk3 = await api(ctx, 'POST', '/api/tvs', { name: `${tvName} update` });
+    if (mk3.json?.tv?.id) created.tvs.push(mk3.json.tv.id);
+    const tv3 = mk3.json?.tv?.id;
+    const up = await api(ctx, 'POST', '/api/sessions', {
+      date: TODAY,
+      startTime: null,
+      team: `PW Update ${stamp}`,
+      title: 'Update test',
+      notes: '',
+      plan: [blk('u1', 'work', 600, { label: 'Work', exercises: [{ name: 'Hold', reps: '60s', side: 'both' }] })],
+    });
+    ok('a second TV and a long workout were made for the update check', !!tv3 && !!mk3.json?.pin && !!up.json?.session?.id, JSON.stringify({ mk3: mk3.status, up: up.status }));
+
+    // A TV sitting at the PIN screen (it makes no other request) asks which version is live, and reloads when it is a new one.
+    const pinCtx = await browser.newContext({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: true });
+    const pinPage = await pinCtx.newPage();
+    // A paired TV, in its own browser window.
+    const tvCtx3 = await browser.newContext({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: true });
+    const p = await tvCtx3.newPage();
+    try {
+      await stamped(pinPage, '**/api/version');
+      await pinPage.goto(`${BASE}/tv`);
+      await pinPage.getByLabel('Pairing PIN').waitFor({ timeout: 10000 });
+      await mark(pinPage);
+
+      await p.goto(`${BASE}/tv`);
+      await settle(p);
+      await p.getByLabel('Pairing PIN').pressSequentially(mk3.json.pin, { delay: 25 });
+      await p.getByRole('button', { name: /pair|connect|continue|start/i }).first().click();
+      await p.getByLabel('Pairing PIN').waitFor({ state: 'detached', timeout: 15000 });
+      await p.locator('.tv').first().waitFor({ timeout: 10000 });
+      await stamped(p, '**/api/tv/state'); // from now on the server "says" a new version is live
+      await mark(p);
+      const t0 = Date.now();
+
+      await sleep(9000);
+      ok('a TV that was only just used does not reload at once (it waits for a quiet moment)', await alive(p));
+
+      const started = await api(ctx, 'POST', `/api/tvs/${tv3}/command`, { type: 'start', sessionId: up.json.session.id });
+      ok('a workout is started on it', started.status === 200, JSON.stringify(started.json).slice(0, 160));
+      await sleep(Math.max(0, 33000 - (Date.now() - t0)));
+      ok('while a workout is running it does not reload, even though it has been quiet for over 20 seconds and a new version is live', await alive(p));
+
+      await api(ctx, 'POST', `/api/tvs/${tv3}/command`, { type: 'stop' });
+      let reloaded = false;
+      for (let i = 0; i < 40 && !reloaded; i++) {
+        await sleep(500);
+        reloaded = !(await alive(p));
+      }
+      ok('as soon as the workout is over the TV reloads itself onto the new version, with nobody touching it', reloaded);
+      await p.locator('.tv').first().waitFor({ timeout: 15000 });
+      await mark(p);
+      await sleep(27000);
+      ok('...and does not reload again and again (it tries a version once, then leaves it for ten minutes)', await alive(p));
+
+      ok('a TV waiting at the PIN screen also reloads itself after a release', !(await alive(pinPage)));
+    } finally {
+      await pinCtx.close();
+      await tvCtx3.close();
+    }
+  });
+
   await section(tvPage, '6. TV idle screen: every quote shows, new ones appear on their own, any can be hidden on one TV', async () => {
     const idleNow = async () => (await api(ctx, 'GET', `/api/tvs/${tvId}/settings`)).json.settings.idle;
     await setSettings({ idle: { ...(await idleNow()), showQuotes: true, quoteSeconds: 4, hiddenQuoteIds: [] } });
@@ -932,6 +1061,35 @@ try {
     const view = tvPage.viewportSize();
     ok('"exercises first" layout: the next block shows under the current one, fully inside the screen', ex.next.opacity > 0.98 && ex.nextText === 'Beta Row' && ex.eyebrowBox.top > ex.curRepsBox.bottom - 1 && ex.nextRepsBox.bottom < view.height - 40 && ex.curBox.top > 0, JSON.stringify({ cur: ex.curBox, eyebrow: ex.eyebrowBox, next: ex.nextRepsBox, h: view.height }));
     await setSettings({ layout: 'split', nextPreview: { enabled: true, seconds: 20 } });
+
+    // Many computers, phones and TV browsers have "reduce motion" switched on. This is a wall display that has to animate
+    // regardless, so with that setting on the next block must still fade in and the current one must still glide.
+    await tvPage.emulateMedia({ reducedMotion: 'reduce' });
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'restart' });
+    await curEx('Alpha Press').waitFor({ timeout: 8000 });
+    await sleep(1800);
+    const reduced = tvPage.evaluate(
+      () =>
+        new Promise(res => {
+          const out = [];
+          const t0 = performance.now();
+          const id = setInterval(() => {
+            const cur = document.querySelector('.tv-layer[data-role="cur"]');
+            const nxt = document.querySelector('.tv-layer[data-role="next"]');
+            if (cur && nxt) out.push({ s: new DOMMatrix(getComputedStyle(cur).transform).a, no: Number(getComputedStyle(nxt).opacity) });
+            if (performance.now() - t0 > 3500) {
+              clearInterval(id);
+              res(out);
+            }
+          }, 30);
+        }),
+    );
+    await sleep(300);
+    await api(ctx, 'POST', `/api/tvs/${tvId}/command`, { type: 'add', seconds: -15 });
+    const rm = await reduced;
+    ok('with "reduce motion" switched on, the next block still fades in gradually (not instantly)', rm.filter(s => s.no > 0.05 && s.no < 0.95).length >= 5, `${rm.filter(s => s.no > 0.05 && s.no < 0.95).length} in-between frames of ${rm.length}`);
+    ok('...and the current block still glides up and smaller', rm.filter(s => s.s < 0.99 && s.s > 0.76).length >= 8, `${rm.filter(s => s.s < 0.99 && s.s > 0.76).length} in-between frames`);
+    await tvPage.emulateMedia({ reducedMotion: null });
   });
 
   await section(tvPage, '7c. Workout complete stays up for the set time, then the TV returns to the idle screen', async () => {
